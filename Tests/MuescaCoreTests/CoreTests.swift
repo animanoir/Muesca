@@ -5,8 +5,9 @@ final class CoreTests: XCTestCase {
     var dir: URL!
 
     override func setUpWithError() throws {
-        dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true).resolvingSymlinksInPath()
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        dir = URL(fileURLWithPath: Folders.canonical(dir.path), isDirectory: true)
     }
 
     override func tearDown() { try? FileManager.default.removeItem(at: dir) }
@@ -61,6 +62,16 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(Set(after.changed.map(\.path)), [c, d])
         XCTAssertEqual(after.removed, [b])
         XCTAssertFalse(after.changed.map(\.path).contains(a))
+    }
+
+    func testFolderBehindALink() throws {
+        try file("real/a.wav")
+        let link = dir.path + "/link"
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: dir.path + "/real")
+        let root = Folders.canonical(link)
+        XCTAssertEqual(root, dir.path + "/real")
+        XCTAssertTrue(Scanner.scan(root)!.files.allSatisfy { Folders.contains(root, $0.path) })
+        XCTAssertEqual(Folders.canonical("/no/such/folder"), "/no/such/folder")
     }
 
     func testRunningRecordingWaits() throws {

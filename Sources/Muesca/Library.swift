@@ -49,7 +49,7 @@ final class Library {
     func add(_ urls: [URL]) {
         var added: [String] = []
         for url in urls {
-            let path = url.resolvingSymlinksInPath().path
+            let path = Folders.canonical(url.path)
             var isDirectory: ObjCBool = false
             guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue, !folders.contains(path) else { continue }
             folders.append(path)

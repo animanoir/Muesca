@@ -87,6 +87,14 @@ public enum Scanner {
 }
 
 public enum Folders {
+    /// The path without symbolic links, as the file system reports it when scanning and when something changes.
+    /// Not `resolvingSymlinksInPath`: that one turns /private/tmp into /tmp, and no scanned path would match.
+    public static func canonical(_ path: String) -> String {
+        guard let real = realpath(path, nil) else { return path }
+        defer { free(real) }
+        return String(cString: real)
+    }
+
     public static func contains(_ folder: String, _ path: String) -> Bool {
         let a = folder.utf8, b = path.utf8
         guard b.count > a.count, b.starts(with: a) else { return false }

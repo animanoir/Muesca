@@ -6,8 +6,8 @@ public struct StoreError: Error, CustomStringConvertible {
 }
 
 /// A cache on disk of what the folders contain. Only `folders` cannot be rebuilt by scanning.
-/// Not thread safe: use it from one queue.
-public final class Store {
+/// Not thread safe: use it from one queue, which is what makes `@unchecked Sendable` true.
+public final class Store: @unchecked Sendable {
     private var db: OpaquePointer?
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 

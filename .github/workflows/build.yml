@@ -1,5 +1,5 @@
 name: Build
-# Manual only: a macOS minute counts as ten in a private repository.
+# Manual only: macOS runners use up the monthly allowance of a private repository quickly.
 on: workflow_dispatch
 
 permissions:
