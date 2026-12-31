@@ -77,6 +77,8 @@ The analysis file that Live leaves next to a sample (`.asd`) is renamed with it.
 
 Renaming a sample breaks the Live Sets and Max patches that use it. Before renaming, Muesca looks for the file in every `.als` and `.maxpat` that Spotlight knows about. If one uses it, the file keeps its name and its tags are saved inside it (in an extended attribute, `xyz.animanoir.muesca.tags`). Search and filters work the same. **Rename anyway** writes them in the name regardless.
 
+The first time, macOS may ask whether Muesca can open Documents, Desktop or an external drive. That is this search. If you say no, the projects in that place are not checked.
+
 The same happens with a sound you drag to Live or Max while that program is still open, since the project may not be saved yet. Tags inside a file are lost if it goes through something that drops extended attributes, such as some cloud services or a USB drive formatted as FAT.
 
 `~/Library/Application Support/Muesca/library.sqlite` is only a cache, except for the list of folders.

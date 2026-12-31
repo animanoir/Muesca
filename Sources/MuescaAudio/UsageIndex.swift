@@ -62,7 +62,8 @@ public final class UsageIndex: @unchecked Sendable {
         DispatchQueue.concurrentPerform(iterations: min(workers, pending.count)) { worker in
             for i in stride(from: worker, to: pending.count, by: workers) {
                 autoreleasepool {
-                    let mentions = UsageIndex.read(pending[i].path)
+                    // Not readable now (macOS asks the user before opening some folders): try again next time.
+                    guard let mentions = UsageIndex.read(pending[i].path) else { return }
                     lock.withLock { current[pending[i].path] = Document(modified: pending[i].modified, mentions: mentions) }
                 }
             }
@@ -84,8 +85,8 @@ public final class UsageIndex: @unchecked Sendable {
         }
     }
 
-    private static func read(_ path: String) -> Mentions {
-        guard let data = FileManager.default.contents(atPath: path) else { return Mentions() }
+    private static func read(_ path: String) -> Mentions? {
+        guard let data = FileManager.default.contents(atPath: path) else { return nil }
         return path.hasSuffix(".maxpat") ? Mentions.max(data) : unzip(data).map(Mentions.live) ?? Mentions()
     }
 
