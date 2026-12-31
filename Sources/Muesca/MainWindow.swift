@@ -542,8 +542,15 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
 
     @objc func saveCuts(_ sender: Any?) { if isEditing, editor.canSave { save([editor.wave.cuts.kept]) } }
     @objc func replaceWithCuts(_ sender: Any?) { if isEditing, editor.canSave, editor.canReplace { replace(editor.wave.cuts.kept) } }
-    /// Reached when no text field wants ⌘Z.
-    @objc func undo(_ sender: Any?) {
+    /// What was typed in the search field, when that is where the keyboard is.
+    private var textToUndo: UndoManager? {
+        guard let text = window?.firstResponder as? NSTextView, text.allowsUndo, let manager = text.undoManager, manager.canUndo else { return nil }
+        return manager
+    }
+
+    /// Not called `undo:`: NSWindow has one of its own, which only knows about text and would answer first.
+    @objc func undoLast(_ sender: Any?) {
+        if let textToUndo { return textToUndo.undo() }
         if isEditing { return editor.undo() }
         tagger.undo { [weak self] in self?.tagged($0, message: "Tags undone") }
     }
@@ -764,7 +771,7 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         case #selector(replaceWithCuts(_:)): return isEditing && editor.canSave && editor.canReplace
         case #selector(changeLook(_:)): item.state = item.tag == Theme.look.rawValue ? .on : .off
         case #selector(editTags(_:)): return !tagBar.paths.isEmpty
-        case #selector(undo(_:)): return isEditing ? editor.canUndo : canUndoTags
+        case #selector(undoLast(_:)): return window?.attachedSheet == nil && (textToUndo != nil || (isEditing ? editor.canUndo : canUndoTags))
         default: break
         }
         return true

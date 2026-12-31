@@ -72,6 +72,7 @@ jobs:
           key 'key code 48'; sleep 0.3; screencapture -x shots/b2-completed.png
           key 'key code 36'; sleep 1; screencapture -x shots/b3-saved.png; files "tagged" >> shots/tag-files.txt
           key 'keystroke "z" using command down'; sleep 1; screencapture -x shots/b4-undone.png; files "undone" >> shots/tag-files.txt
+          test -f "$RUNNER_TEMP/Field recordings/sin_etiqueta.wav"
           # A sound that a Live Set uses keeps its name, until told otherwise
           find_ "lamina"; screencapture -x shots/b5-used.png
           key 'keystroke "t"'; sleep 0.3; key 'keystroke "loud"'; key 'key code 36'; sleep 1; screencapture -x shots/b6-inside.png
@@ -86,8 +87,9 @@ jobs:
           key 'keystroke "a" using command down'; sleep 0.5; screencapture -x shots/b9-many.png
           "$RUNNER_TEMP/mouse" 295 592; sleep 1.2; screencapture -x shots/b10-many-tagged.png; files "all" >> shots/tag-files.txt
           key 'keystroke "z" using command down'; sleep 1; files "all undone" >> shots/tag-files.txt
+          test -f "$RUNNER_TEMP/Field recordings/roto.wav"
           # Dark
-          "$RUNNER_TEMP/mouse" 705 126; sleep 1; find_ "azotea"; screencapture -x shots/c1-dark.png
+          "$RUNNER_TEMP/mouse" 719 82; sleep 1; find_ "azotea"; screencapture -x shots/c1-dark.png
           key 'keystroke "e"'; sleep 1; "$RUNNER_TEMP/mouse" 330 420 420 420; key 'key code 51'; sleep 0.3; "$RUNNER_TEMP/mouse" 600 420 700 420; sleep 0.3; screencapture -x shots/c2-dark-editor.png
           key 'keystroke "z" using command down'; key 'key code 53'; key 'key code 53'; sleep 0.5
           key 'keystroke "f" using command down'; key 'keystroke "a" using command down'; key 'key code 51'

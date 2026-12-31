@@ -25,6 +25,8 @@ final class TagBar: NSView, NSTextFieldDelegate {
     private let field = TagField()
     private let preview = NSTextField(labelWithString: "")
     private let renameButton = SlabButton("Rename file", target: nil, action: #selector(renamePressed))
+    /// The button takes room only when it is there.
+    private var beforeButton: NSLayoutConstraint!
     private let chips = ChipRow()
     private let hint = NSTextField(labelWithString: "The tags you use will show up here, one click away.")
 
@@ -62,15 +64,16 @@ final class TagBar: NSView, NSTextFieldDelegate {
         }
         field.translatesAutoresizingMaskIntoConstraints = false
         box.addSubview(field)
-        let share = box.widthAnchor.constraint(equalTo: widthAnchor, multiplier: 0.42)
+        let share = box.widthAnchor.constraint(equalTo: widthAnchor, multiplier: 0.38)
         share.priority = .init(490)
+        beforeButton = preview.trailingAnchor.constraint(lessThanOrEqualTo: renameButton.leadingAnchor, constant: -12)
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18), label.centerYAnchor.constraint(equalTo: box.centerYAnchor),
             box.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 62), box.topAnchor.constraint(equalTo: topAnchor, constant: 10), box.heightAnchor.constraint(equalToConstant: 32),
             share, box.widthAnchor.constraint(lessThanOrEqualToConstant: 520), box.widthAnchor.constraint(greaterThanOrEqualToConstant: 220),
             field.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 8), field.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -8), field.centerYAnchor.constraint(equalTo: box.centerYAnchor),
             preview.leadingAnchor.constraint(equalTo: box.trailingAnchor, constant: 14), preview.centerYAnchor.constraint(equalTo: box.centerYAnchor),
-            preview.trailingAnchor.constraint(lessThanOrEqualTo: renameButton.leadingAnchor, constant: -12), preview.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -16),
+            preview.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -16),
             renameButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16), renameButton.centerYAnchor.constraint(equalTo: box.centerYAnchor), renameButton.heightAnchor.constraint(equalToConstant: 30),
             chips.leadingAnchor.constraint(equalTo: box.leadingAnchor), chips.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
             chips.topAnchor.constraint(equalTo: box.bottomAnchor, constant: 8), chips.heightAnchor.constraint(equalToConstant: 26),
@@ -218,6 +221,7 @@ final class TagBar: NSView, NSTextFieldDelegate {
         chips.show(TagEdit.suggestions(partial, from: pool), picked: Set(tags), counts: counts, keepsOrder: !partial.isEmpty)
         hint.isHidden = !pool.isEmpty
         renameButton.isHidden = users.isEmpty && !isInside
+        beforeButton.isActive = !renameButton.isHidden
         if renameButton.title != (users.isEmpty ? "Rename file" : "Rename anyway") {
             renameButton.title = users.isEmpty ? "Rename file" : "Rename anyway"
             renameButton.toolTip = users.isEmpty ? "Writes the tags in the file name" : "Those Sets and patches will ask where the file is"
@@ -235,7 +239,9 @@ final class TagBar: NSView, NSTextFieldDelegate {
 
     private func describe(_ tags: [String]) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
-        style.lineBreakMode = .byTruncatingMiddle
+        // The end of a file name matters: the new tags are there. The end of a sentence can wait for the tooltip.
+        let isName = problem == nil && edit.items.count == 1 && users.isEmpty && !(isInside && tags == edit.shared)
+        style.lineBreakMode = isName ? .byTruncatingMiddle : .byTruncatingTail
         func piece(_ text: String, _ color: NSColor, _ weight: Theme.Weight = .regular) -> NSAttributedString {
             NSAttributedString(string: text, attributes: [.font: Theme.font(14, weight), .foregroundColor: color, .paragraphStyle: style])
         }
@@ -245,7 +251,7 @@ final class TagBar: NSView, NSTextFieldDelegate {
         let place = documents.prefix(2).joined(separator: ", ") + (documents.count > 2 ? " and \(documents.count - 2) more" : "")
         let out = NSMutableAttributedString()
         if edit.items.count == 1 {
-            if !users.isEmpty { return piece("Used in \(place). It keeps its name, tags go inside the file", Theme.dim) }
+            if !users.isEmpty { return piece("Used in \(place), so its name stays and the tags go inside the file", Theme.dim) }
             if isInside, tags == edit.shared { return piece("Its tags are inside the file, not in the name", Theme.dim) }
             var name = SoundName(fileName: (first.path as NSString).lastPathComponent)
             let isNew = name.tags != tags
@@ -272,7 +278,13 @@ final class TagBar: NSView, NSTextFieldDelegate {
     }
 }
 
+/// At rest, this font is drawn a little higher than while it is being edited. Without this the text jumps.
+private final class TagFieldCell: NSTextFieldCell {
+    override func drawInterior(withFrame frame: NSRect, in view: NSView) { super.drawInterior(withFrame: frame.offsetBy(dx: 0, dy: 2), in: view) }
+}
+
 private final class TagField: NSTextField {
+    override class var cellClass: AnyClass? { get { TagFieldCell.self } set {} }
     var onFocus: () -> Void = {}
 
     override func becomeFirstResponder() -> Bool {

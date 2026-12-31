@@ -79,7 +79,7 @@ enum MainMenu {
         ])
         // The text field needs these to answer ⌘C, ⌘V and ⌘A.
         add(to: bar, "Edit", [
-            item("Undo", Selector(("undo:")), "z"), item("Redo", Selector(("redo:")), "Z"), .separator(),
+            item("Undo", #selector(MainWindowController.undoLast(_:)), "z"), item("Redo", Selector(("redo:")), "Z"), .separator(),
             item("Cut", #selector(NSText.cut(_:)), "x"), item("Copy", #selector(NSText.copy(_:)), "c"),
             item("Paste", #selector(NSText.paste(_:)), "v"), item("Select All", #selector(NSText.selectAll(_:)), "a"), .separator(),
             item("Find", #selector(MainWindowController.focusSearch(_:)), "f"),
