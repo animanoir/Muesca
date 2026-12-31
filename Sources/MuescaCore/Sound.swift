@@ -22,6 +22,8 @@ public struct Sound: Equatable, Sendable {
     public let path: String
     public let size: Int64
     public let modified: Double
+    /// 0 when it is not known.
+    public var created: Double
     public let name: SoundName
     /// Tags kept inside the file instead of in its name. When there are any they count, and those of the name do not.
     public let ownTags: [String]?
@@ -30,10 +32,11 @@ public struct Sound: Equatable, Sendable {
     public let searchKey: String
     public var info: AudioInfo?
 
-    public init(path: String, size: Int64, modified: Double, ownTags: [String]? = nil, info: AudioInfo? = nil) {
+    public init(path: String, size: Int64, modified: Double, created: Double = 0, ownTags: [String]? = nil, info: AudioInfo? = nil) {
         self.path = path
         self.size = size
         self.modified = modified
+        self.created = created
         self.ownTags = ownTags
         self.info = info
         let ns = path as NSString
@@ -43,12 +46,12 @@ public struct Sound: Equatable, Sendable {
     }
 
     public init(_ stamp: FileStamp) {
-        self.init(path: stamp.path, size: stamp.size, modified: stamp.modified, ownTags: stamp.ownTags)
+        self.init(path: stamp.path, size: stamp.size, modified: stamp.modified, created: stamp.created, ownTags: stamp.ownTags)
     }
 
     /// The same audio after changing its tags.
     public func retagged(_ change: Retag) -> Sound {
-        Sound(path: change.to, size: size, modified: modified, ownTags: change.after, info: info)
+        Sound(path: change.to, size: size, modified: modified, created: created, ownTags: change.after, info: info)
     }
 
     public var url: URL { URL(fileURLWithPath: path, isDirectory: false) }

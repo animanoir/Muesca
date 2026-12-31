@@ -108,6 +108,19 @@ final class Library {
         onChange()
     }
 
+    /// Files that the app has just sent to the Trash.
+    func forget(_ paths: [String]) {
+        for path in paths {
+            sounds[path] = nil
+            recent[path] = nil
+            unsaved[path] = nil
+            finished.remove(path)
+        }
+        waiting.subtract(paths)
+        write { try $0.remove(paths) }
+        onChange()
+    }
+
     private func put(_ list: [Sound]) {
         for sound in list {
             sounds[sound.path] = sound
@@ -193,9 +206,10 @@ final class Library {
             }
             put(fresh)
             for path in changes.removed { sounds[path] = nil }
+            for (path, created) in changes.dated { sounds[path]?.created = created }
             waiting.subtract(changes.removed)
             if !changes.isEmpty {
-                write { try $0.save(fresh); try $0.remove(changes.removed) }
+                write { try $0.save(fresh); try $0.remove(changes.removed); try $0.date(changes.dated) }
             }
             // A full scan also picks up what an earlier session left unread.
             read(directory == folder ? sounds.values.filter { $0.info == nil && Folders.contains(folder, $0.path) } : fresh)

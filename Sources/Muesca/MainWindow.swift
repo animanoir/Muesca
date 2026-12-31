@@ -44,7 +44,8 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
     private var lookButton: SlabButton!
     private let picture = NSView()
     private var source = Source.all
-    private var order = Order(rawValue: UserDefaults.standard.integer(forKey: "order")) ?? .newest
+    private var order = Order(rawValue: UserDefaults.standard.integer(forKey: "order")) ?? .modified
+    private var isReversed = UserDefaults.standard.bool(forKey: "orderReversed")
     private var playOnSelect = UserDefaults.standard.object(forKey: "playOnSelect") as? Bool ?? true
     private var clock: Timer?
 
@@ -74,10 +75,14 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
     private let tagBar = TagBar()
     private var tagHeight: NSLayoutConstraint!
     private let usage: UsageIndex
-    private let tagger: Tagger
+    private let files: FileHistory
     /// Tags on their way to the disk.
     private var pending: [String: [String]] = [:]
-    private var canUndoTags = false
+    private var canUndoFiles = false
+    /// On their way to the Trash.
+    private var deleting: Set<String> = []
+    /// Cuts not saved of the sounds in the Trash, in case they come back.
+    private var shelved: [String: (modified: Double, cuts: Cuts)] = [:]
     /// Sounds just tagged stay in the list, even if they no longer match, until the user looks for something else.
     private var sticky: Set<String> = []
     /// Dropped on another application, and when.
@@ -88,7 +93,7 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
     init(library: Library, usage: UsageIndex) {
         self.library = library
         self.usage = usage
-        tagger = Tagger(usage: usage)
+        files = FileHistory(usage: usage)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1360, height: 860), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Muesca"
         window.minSize = NSSize(width: 820, height: 580)
@@ -211,6 +216,8 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
             if self.playOnSelect { self.play(path) } else { self.player.cue(path) }
         }
         list.onSelect = { [weak self] in self?.showTags() }
+        list.onDelete = { [weak self] in self?.delete($0) }
+        list.onReveal = { NSWorkspace.shared.activateFileViewerSelecting($0.map { URL(fileURLWithPath: $0) }) }
         list.onCarry = { [weak self] in for path in $0 { self?.carried[path] = Date() } }
         list.table.onTag = { [weak self] in self?.editTags(nil) }
         list.table.onEdit = { [weak self] in self?.toggleEditor(nil) }
@@ -234,6 +241,7 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         connectEditor()
         player.onChange = { [weak self] in self?.playerChanged() }
         setVolume(UserDefaults.standard.object(forKey: "volume") as? Double ?? 0.8)
+        list.show(order: order, isReversed: isReversed)
         showPlayer()
         showStatus()
         showTags()
@@ -250,9 +258,9 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         guard !isPreparing else { prepareAgain = true; return }
         isPreparing = true
         lastPrepared = Date()
-        let sounds = Array(library.sounds.values), folders = library.folders, order = order
+        let sounds = Array(library.sounds.values), folders = library.folders, order = order, isReversed = isReversed
         snapshotQueue.async {
-            let snapshot = Snapshot(sounds, folders: folders, order: order)
+            let snapshot = Snapshot(sounds, folders: folders, order: order, isReversed: isReversed)
             DispatchQueue.main.async {
                 self.snapshot = snapshot
                 self.isPreparing = false
@@ -542,6 +550,7 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
 
     @objc func saveCuts(_ sender: Any?) { if isEditing, editor.canSave { save([editor.wave.cuts.kept]) } }
     @objc func replaceWithCuts(_ sender: Any?) { if isEditing, editor.canSave, editor.canReplace { replace(editor.wave.cuts.kept) } }
+
     /// What was typed in the search field, when that is where the keyboard is.
     private var textToUndo: UndoManager? {
         guard let text = window?.firstResponder as? NSTextView, text.allowsUndo, let manager = text.undoManager, manager.canUndo else { return nil }
@@ -552,7 +561,86 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
     @objc func undoLast(_ sender: Any?) {
         if let textToUndo { return textToUndo.undo() }
         if isEditing { return editor.undo() }
-        tagger.undo { [weak self] in self?.tagged($0, message: "Tags undone") }
+        files.undo { [weak self] in $0.isAboutTrash ? self?.restored($0) : self?.tagged($0, message: "Tags undone") }
+    }
+
+    // MARK: Deleting
+
+    private func delete(_ paths: [String]) {
+        let paths = paths.filter { !deleting.contains($0) }
+        guard !paths.isEmpty, let window, window.attachedSheet == nil else { return }
+        // Saves tags half written, and from here ⌘Z is about files and not about the search field.
+        window.makeFirstResponder(list.table)
+        deleting.formUnion(paths)
+        sayIfSlow { !self.deleting.isDisjoint(with: paths) && window.attachedSheet == nil }
+        let atHand = paths.filter(isInOtherHands)
+        files.users(of: paths) { [weak self] found in
+            guard let self else { return }
+            var users = found
+            for path in atHand where users[path] == nil { users[path] = ["an open project"] }
+            if paths.count == 1, users.isEmpty { return self.reallyDelete(paths) }
+            let documents = Set(users.values.joined()).sorted()
+            let place = documents.count == 1 ? documents[0] : "\(documents.count) Live Sets and Max patches"
+            let alert = NSAlert()
+            if paths.count == 1 {
+                alert.messageText = "“\(self.base(paths[0]))” is used in \(place)"
+                alert.informativeText = "It would stop sounding there. The file goes to the Trash, and ⌘Z brings it back."
+            } else {
+                alert.messageText = "Delete \(paths.count.formatted()) files?"
+                alert.informativeText = (users.isEmpty ? "" : "\(users.count.formatted()) of them would stop sounding in \(place). ") + "They go to the Trash, and ⌘Z brings them back."
+            }
+            alert.addButton(withTitle: paths.count == 1 ? "Delete Anyway" : "Delete \(paths.count.formatted()) Files")
+            alert.addButton(withTitle: "Cancel")
+            // Return only confirms when no project is at stake.
+            if !users.isEmpty { alert.buttons[0].hasDestructiveAction = true; alert.buttons[0].keyEquivalent = "" }
+            alert.beginSheetModal(for: window) { answer in
+                if answer == .alertFirstButtonReturn { self.reallyDelete(paths) } else { self.deleting.subtract(paths) }
+            }
+        }
+    }
+
+    private func reallyDelete(_ paths: [String]) {
+        files.trash(paths) { [weak self] outcome in
+            guard let self else { return }
+            self.deleting.subtract(paths)
+            self.canUndoFiles = outcome.canUndo
+            let gone = Set(outcome.trashed)
+            if !gone.isEmpty {
+                for path in gone { self.shelved[path] = self.drafts.removeValue(forKey: path) }
+                self.sticky.subtract(gone)
+                if let path = self.editor.path, gone.contains(path) { self.closeEditor() }
+                if let path = self.player.path, gone.contains(path) { self.player.forget() }
+                self.library.forget(outcome.trashed)
+                self.list.remove(gone)
+            }
+            self.report(outcome, "\(self.count(outcome.trashed)) in the Trash. ⌘Z brings \(gone.count == 1 ? "it" : "them") back", failure: "could not be deleted")
+        }
+    }
+
+    private func restored(_ outcome: FileHistory.Outcome) {
+        canUndoFiles = outcome.canUndo
+        if !outcome.restored.isEmpty {
+            for path in outcome.restored { if let draft = shelved.removeValue(forKey: path) { drafts[path] = draft } }
+            sticky.formUnion(outcome.restored)
+            arriving = outcome.restored
+            library.take(outcome.restored.map { URL(fileURLWithPath: $0) })
+        }
+        report(outcome, "\(count(outcome.restored)) back in its place", failure: "could not be brought back")
+    }
+
+    private func base(_ path: String) -> String { SoundName(fileName: (path as NSString).lastPathComponent).base }
+    private func count(_ paths: [String]) -> String { paths.count == 1 ? base(paths[0]) : "\(paths.count.formatted()) sounds" }
+
+    private func report(_ outcome: FileHistory.Outcome, _ success: String, failure: String) {
+        guard let problem = outcome.problem else { return say(success) }
+        say(outcome.failed > 1 ? "\(outcome.failed.formatted()) sounds \(failure). \(problem)" : problem)
+    }
+
+    /// The files themselves take milliseconds. Opening every Set for the first time does not.
+    private func sayIfSlow(_ isWaiting: @escaping () -> Bool) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            if isWaiting() { self.say("Looking through your Live Sets and patches first. Only this once") }
+        }
     }
 
     // MARK: Tags
@@ -610,12 +698,9 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
     private func write(_ items: [TagEdit.Item], renamesUsed: Bool = false, then finish: (() -> Void)? = nil) {
         for item in items { pending[item.path] = item.tags }
         showTags()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            // The files themselves take milliseconds. Opening every Set for the first time does not.
-            if items.contains(where: { self.pending[$0.path] == $0.tags }) { self.say("Looking through your Live Sets and patches first. Only this once") }
-        }
+        sayIfSlow { items.contains { self.pending[$0.path] == $0.tags } }
         let used = Set(items.map(\.path).filter(isInOtherHands))
-        tagger.apply(items, used: used, renamesUsed: renamesUsed) { [weak self] outcome in
+        files.apply(items, used: used, renamesUsed: renamesUsed) { [weak self] outcome in
             guard let self else { return }
             for item in items where self.pending[item.path] == item.tags { self.pending[item.path] = nil }
             finish?()
@@ -625,8 +710,8 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
     }
 
     /// Everything that knew these sounds by their path learns the new one.
-    private func tagged(_ outcome: Tagger.Outcome, message: String?) {
-        canUndoTags = outcome.canUndo
+    private func tagged(_ outcome: FileHistory.Outcome, message: String?) {
+        canUndoFiles = outcome.canUndo
         let names = Dictionary(outcome.changes.filter { $0.from != $0.to }.map { ($0.from, $0.to) }, uniquingKeysWith: { _, last in last })
         if let path = player.path, let new = names[path] { player.moved(to: new) }
         if let path = editor.path, let new = names[path] { editor.moved(to: new); sharpen(new) }
@@ -740,9 +825,16 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         UserDefaults.standard.set(playOnSelect, forKey: "playOnSelect")
     }
 
-    @objc func changeOrder(_ sender: NSMenuItem) {
-        order = Order(rawValue: sender.tag) ?? .newest
+    /// A new order starts in its usual direction.
+    @objc func changeOrder(_ sender: NSMenuItem) { sort(by: Order(rawValue: sender.tag) ?? .modified, isReversed: false) }
+    @objc func changeDirection(_ sender: NSMenuItem) { sort(by: order, isReversed: sender.tag == 1) }
+
+    private func sort(by order: Order, isReversed: Bool) {
+        self.order = order
+        self.isReversed = isReversed
         UserDefaults.standard.set(order.rawValue, forKey: "order")
+        UserDefaults.standard.set(isReversed, forKey: "orderReversed")
+        list.show(order: order, isReversed: isReversed)
         prepare()
     }
 
@@ -759,6 +851,9 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(changeOrder(_:)): item.state = item.tag == order.rawValue ? .on : .off
+        case #selector(changeDirection(_:)):
+            item.title = item.tag == 0 ? order.directions.0 : order.directions.1
+            item.state = (item.tag == 1) == isReversed ? .on : .off
         case #selector(togglePlayOnSelect(_:)): item.state = playOnSelect ? .on : .off
         case #selector(toggleFloat(_:)): item.state = window?.level == .floating ? .on : .off
         case #selector(showInFinder(_:)): return !list.selectedPaths.isEmpty
@@ -771,7 +866,7 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         case #selector(replaceWithCuts(_:)): return isEditing && editor.canSave && editor.canReplace
         case #selector(changeLook(_:)): item.state = item.tag == Theme.look.rawValue ? .on : .off
         case #selector(editTags(_:)): return !tagBar.paths.isEmpty
-        case #selector(undoLast(_:)): return window?.attachedSheet == nil && (textToUndo != nil || (isEditing ? editor.canUndo : canUndoTags))
+        case #selector(undoLast(_:)): return window?.attachedSheet == nil && (textToUndo != nil || (isEditing ? editor.canUndo : canUndoFiles))
         default: break
         }
         return true

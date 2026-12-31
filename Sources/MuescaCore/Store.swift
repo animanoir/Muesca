@@ -28,6 +28,8 @@ public final class Store: @unchecked Sendable {
         try query("PRAGMA user_version") { version = sqlite3_column_int64($0, 0) }
         // 2: tags kept inside the file. Added to the table that is there, so no waveform has to be read again.
         if version < 2 { try transaction { try execute("ALTER TABLE sounds ADD COLUMN tags TEXT; PRAGMA user_version = 2;") } }
+        // 3: creation dates. The next scan fills them in.
+        if version < 3 { try transaction { try execute("ALTER TABLE sounds ADD COLUMN created REAL; PRAGMA user_version = 3;") } }
     }
 
     deinit { sqlite3_close_v2(db) }
@@ -53,14 +55,14 @@ public final class Store: @unchecked Sendable {
 
     public func sounds() throws -> [Sound] {
         var out: [Sound] = []
-        try query("SELECT path, size, modified, duration, rate, channels, tags FROM sounds") { row in
+        try query("SELECT path, size, modified, duration, rate, channels, tags, created FROM sounds") { row in
             // Taking file names apart leaves temporary objects behind: without this they pile up until the last row.
             draining {
                 var info: AudioInfo?
                 if sqlite3_column_type(row, 3) != SQLITE_NULL {
                     info = AudioInfo(duration: sqlite3_column_double(row, 3), sampleRate: sqlite3_column_double(row, 4), channels: Int(sqlite3_column_int64(row, 5)))
                 }
-                out.append(Sound(path: text(row, 0), size: sqlite3_column_int64(row, 1), modified: sqlite3_column_double(row, 2), ownTags: sqlite3_column_type(row, 6) == SQLITE_NULL ? nil : OwnTags.split(text(row, 6)), info: info))
+                out.append(Sound(path: text(row, 0), size: sqlite3_column_int64(row, 1), modified: sqlite3_column_double(row, 2), created: sqlite3_column_double(row, 7), ownTags: sqlite3_column_type(row, 6) == SQLITE_NULL ? nil : OwnTags.split(text(row, 6)), info: info))
             }
         }
         return out
@@ -80,10 +82,11 @@ public final class Store: @unchecked Sendable {
     public func save(_ sounds: [Sound], peaks: [String: [UInt8]] = [:]) throws {
         try transaction {
             for sound in sounds {
-                try query("INSERT OR REPLACE INTO sounds VALUES (?, ?, ?, ?, ?, ?, ?, ?)", bind: { row in
+                try query("INSERT OR REPLACE INTO sounds VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", bind: { row in
                     self.bind(row, 1, sound.path)
                     sqlite3_bind_int64(row, 2, sound.size)
                     sqlite3_bind_double(row, 3, sound.modified)
+                    sqlite3_bind_double(row, 9, sound.created)
                     if let tags = sound.ownTags { self.bind(row, 8, tags.joined(separator: ",")) }
                     guard let info = sound.info else { return } // unbound parameters are NULL
                     sqlite3_bind_double(row, 4, info.duration)
@@ -104,6 +107,15 @@ public final class Store: @unchecked Sendable {
                     if let tags = change.after { self.bind(row, 2, tags.joined(separator: ",")) }
                     self.bind(row, 3, change.from)
                 })
+            }
+        }
+    }
+
+    /// Creation dates of sounds that are already here.
+    public func date(_ dates: [String: Double]) throws {
+        try transaction {
+            for (path, created) in dates {
+                try query("UPDATE sounds SET created = ? WHERE path = ?", bind: { sqlite3_bind_double($0, 1, created); self.bind($0, 2, path) })
             }
         }
     }

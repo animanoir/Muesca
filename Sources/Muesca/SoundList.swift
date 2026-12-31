@@ -7,6 +7,7 @@ final class StripTable: NSTableView {
     var onEscape: () -> Void = {}
     var onEdit: () -> Void = {}
     var onTag: () -> Void = {}
+    var onDelete: () -> Void = {}
     var onCopy: () -> Void = {}
 
     override func keyDown(with event: NSEvent) {
@@ -14,6 +15,8 @@ final class StripTable: NSTableView {
         case 49: onSpace()
         case 36, 76: onReturn()
         case 53: onEscape()
+        // Holding it down must not empty the library.
+        case 51 where event.modifierFlags.contains(.command): if !event.isARepeat { onDelete() }
         case _ where event.charactersIgnoringModifiers == "e" && !event.modifierFlags.contains(.command): onEdit()
         case _ where event.charactersIgnoringModifiers == "t" && !event.modifierFlags.contains(.command): onTag()
         default: super.keyDown(with: event)
@@ -27,7 +30,7 @@ final class StripTable: NSTableView {
 }
 
 /// The strips. A row is a sound, its length is the duration, and dragging it out hands over the file itself.
-final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
+final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     var sound: (String) -> Sound? = { _ in nil }
     var peaks: (String) -> [UInt8] = { _ in [] }
     /// The user moved to this one sound, or to none or several.
@@ -35,6 +38,8 @@ final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     /// Any change in what is selected, one or many.
     var onSelect: () -> Void = {}
     var onSeek: (Double) -> Void = { _ in }
+    var onReveal: ([String]) -> Void = { _ in }
+    var onDelete: ([String]) -> Void = { _ in }
     /// Dropped on another application.
     var onCarry: ([String]) -> Void = { _ in }
     /// These sounds are on screen and their waveform has not been read, most wanted first.
@@ -47,6 +52,8 @@ final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     let table = StripTable()
     private var willAsk = false
     private let ruler = RulerView()
+    private var sort: SlabButton!
+    private var order = Order.modified
     private var isUpdating = false
     private var selectedByThisClick = false
     private var carried: [String] = []
@@ -72,15 +79,22 @@ final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         table.target = self
         table.action = #selector(clicked)
         table.onCopy = { [weak self] in self?.copySelection() }
+        table.onDelete = { [weak self] in if let self { self.onDelete(self.selectedPaths) } }
+        table.menu = NSMenu()
+        table.menu?.delegate = self
 
         let scroll = ClearScrollView(table)
-        for view in [ruler, scroll] as [NSView] {
+        sort = SlabButton("", target: self, action: #selector(sortPressed))
+        sort.opensMenu = true
+        sort.toolTip = "Sort the list"
+        for view in [ruler, sort, scroll] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
         NSLayoutConstraint.activate([
             ruler.topAnchor.constraint(equalTo: topAnchor), ruler.heightAnchor.constraint(equalToConstant: 30),
             ruler.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12), ruler.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            sort.leadingAnchor.constraint(equalTo: ruler.leadingAnchor), sort.topAnchor.constraint(equalTo: ruler.topAnchor, constant: 2), sort.heightAnchor.constraint(equalToConstant: 25),
             scroll.topAnchor.constraint(equalTo: ruler.bottomAnchor), scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12), scroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
         ])
@@ -95,6 +109,21 @@ final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     func focus() {
         window?.makeFirstResponder(table)
         if table.selectedRow < 0, !paths.isEmpty { table.selectRowIndexes([0], byExtendingSelection: false) }
+    }
+
+    func show(order: Order, isReversed: Bool) {
+        self.order = order
+        sort.title = order.phrase(isReversed: isReversed)
+        sort.setAccessibilityLabel("Sort: " + sort.title)
+        sort.invalidateIntrinsicContentSize()
+        sort.needsDisplay = true
+        redrawVisible()
+    }
+
+    @objc private func sortPressed() {
+        let menu = NSMenu()
+        Order.menuItems().forEach(menu.addItem)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sort.bounds.maxY + 4), in: sort)
     }
 
     /// Replaces the rows and keeps the selection, without playing anything.
@@ -115,6 +144,18 @@ final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         table.selectRowIndexes(rows, byExtendingSelection: false)
         isUpdating = false
         askForWaves()
+    }
+
+    /// These rows go away. When nothing selected is left, the next sound takes its place, as if the down arrow had been pressed.
+    func remove(_ gone: Set<String>) {
+        let selected = selectedPaths, first = table.selectedRowIndexes.first
+        let place = first.map { paths[..<$0].reduce(0) { $0 + (gone.contains($1) ? 0 : 1) } }
+        show(paths.filter { !gone.contains($0) })
+        if let place, !paths.isEmpty, selected.allSatisfy(gone.contains) {
+            table.selectRowIndexes([min(place, paths.count - 1)], byExtendingSelection: false)
+        } else {
+            onSelect()
+        }
     }
 
     func revealOpen() { if let openRow { table.scrollRowToVisible(openRow) } }
@@ -182,7 +223,15 @@ final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     private func configure(_ view: StripView, _ row: Int) {
         let path = paths[row]
-        view.show(sound(path), peaks(path), row == openRow ? .open : table.isRowSelected(row) ? .marked : .plain)
+        let sound = sound(path), isOpen = row == openRow
+        view.show(sound, peaks(path), isOpen ? .open : table.isRowSelected(row) ? .marked : .plain, date: isOpen ? sound.flatMap(date) : nil)
+    }
+
+    /// Only when that is what the list is sorted by.
+    private func date(_ sound: Sound) -> String? {
+        let (word, seconds) = order == .created ? ("created", sound.created) : ("modified", sound.modified)
+        guard order == .created || order == .modified, seconds > 0 else { return nil }
+        return word + " " + Date(timeIntervalSince1970: seconds).formatted(date: .abbreviated, time: .shortened)
     }
 
     private func copySelection() {
@@ -198,6 +247,25 @@ final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
               let fraction = view.fraction(at: view.convert(event.locationInWindow, from: nil)) else { return }
         onSeek(fraction)
     }
+
+    // MARK: Menu
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let row = table.clickedRow
+        guard paths.indices.contains(row) else { return }
+        // As in Finder: on the selection it is about all of it, anywhere else only about that row.
+        let targets = table.isRowSelected(row) ? selectedPaths : [paths[row]]
+        let delete = NSMenuItem(title: targets.count == 1 ? "Delete File" : "Delete \(targets.count.formatted()) Files", action: #selector(deletePressed(_:)), keyEquivalent: "\u{8}")
+        for item in [NSMenuItem(title: "Show in Finder", action: #selector(revealPressed(_:)), keyEquivalent: ""), .separator(), delete] {
+            item.target = self
+            item.representedObject = targets
+            menu.addItem(item)
+        }
+    }
+
+    @objc private func revealPressed(_ item: NSMenuItem) { onReveal(item.representedObject as? [String] ?? []) }
+    @objc private func deletePressed(_ item: NSMenuItem) { onDelete(item.representedObject as? [String] ?? []) }
 
     // MARK: Table
 
@@ -253,6 +321,7 @@ final class StripView: NSTableCellView {
     private var sound: Sound?
     private var peaks: [UInt8] = []
     private var look = Look.plain
+    private var date: String?
     private let head = FillView(Theme.accent)
 
     override init(frame: NSRect) {
@@ -266,11 +335,12 @@ final class StripView: NSTableCellView {
     required init?(coder: NSCoder) { fatalError("not used") }
     override var isFlipped: Bool { true }
 
-    func show(_ sound: Sound?, _ peaks: [UInt8], _ look: Look) {
+    func show(_ sound: Sound?, _ peaks: [UInt8], _ look: Look, date: String?) {
         if look != .open || sound?.path != self.sound?.path { head.isHidden = true }
         self.sound = sound
         self.peaks = peaks
         self.look = look
+        self.date = date
         needsDisplay = true
         setAccessibilityLabel(sound.map { ([$0.name.base] + $0.tags).joined(separator: ", ") })
     }
@@ -325,7 +395,7 @@ final class StripView: NSTableCellView {
         } else if sound.info != nil {
             facts.append("can't read this file")
         }
-        facts += sound.tags
+        facts += sound.tags + [date].compactMap { $0 }
         Theme.draw(facts.joined(separator: " · "), in: NSRect(x: 24 + width, y: 8, width: bounds.width - width - 36, height: 28), font: Theme.font(14), color: Theme.dim)
         Theme.paper.setFill()
         openWave.fill()

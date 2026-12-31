@@ -22,11 +22,13 @@ open /Applications/Muesca.app
 | Volume | The slider at the bottom, or ⌘↑ and ⌘↓ |
 | See where a sound lives | The bar at the bottom shows its name, tags and folder. Click the folder to open it in Finder |
 | Search | ⌘F. `metal -loud` finds "metal" without "loud" |
+| Sort | The button above the list, or the View menu: date created, date modified, name or duration, in either direction. Sorted by a date, the open sound shows it |
+| Delete a sound | Right-click it and choose **Delete File**, or ⌘⌫. It works on everything selected. ⌘Z brings it back |
 | Take a sound to Live or Max | Drag its row. ⌘C copies the file |
 | Keep the window above Live | **Float over Live**, ⌘T |
 | Light or dark | The half circle button next to **Float over Live**, or the View menu, which can also follow the system |
 
-Sounds stay where they are: nothing is moved or copied. New recordings show up on their own once they finish writing.
+Sounds stay where they are: nothing is moved or copied. Deleted files go to the Trash together with their `.asd`, never away for good, and Muesca asks first when there are several or when a Live Set or a Max patch uses one. New recordings show up on their own once they finish writing.
 
 A waveform appears once Muesca has read the file. That happens one time per file, in the background, starting with whatever is on screen. You can listen and drag before it finishes, and quit halfway: it picks up where it left off.
 
@@ -98,6 +100,7 @@ The same happens with a sound you drag to Live or Max while that program is stil
 - [x] Manual cutting: remove parts, then save as new or replace
 - [x] Write tags from the app, one sound or many
 - [x] Dark theme
+- [x] Delete files and sort by date
 - [ ] Playlists, Anchor and Tray
 
 The Chakra Petch typeface is under the SIL Open Font License (`Resources/Fonts/OFL.txt`).

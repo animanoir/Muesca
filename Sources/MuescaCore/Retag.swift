@@ -91,7 +91,7 @@ public struct Retag: Equatable, Sendable {
     }
 
     /// Never overwrites. Not `moveItem`, which writes accents in another form: the library would take it for another file.
-    private static func rename(_ path: String, _ target: String) throws {
+    static func rename(_ path: String, _ target: String) throws {
         let taken = Failure.taken((target as NSString).lastPathComponent)
         guard !FileManager.default.fileExists(atPath: target) else { throw taken }
         #if canImport(Darwin)

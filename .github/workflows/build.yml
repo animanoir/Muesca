@@ -15,6 +15,27 @@ jobs:
         run: swift test
       - name: Build the app
         run: ./build-app.sh
+      - name: Probe
+        run: |
+          mkdir -p "$RUNNER_TEMP/Probe.app/Contents/MacOS"; touch ~/victim.txt
+          cat > "$RUNNER_TEMP/probe.swift" <<'SWIFT'
+          import Foundation
+          var out = ""
+          do { out += "list: \(try FileManager.default.contentsOfDirectory(atPath: NSHomeDirectory() + "/.Trash"))\n" } catch { out += "list: \(error)\n" }
+          do { out += "other: \(rename(NSHomeDirectory() + "/.Trash/planted.txt", NSHomeDirectory() + "/planted-back.txt")) errno \(errno)\n" }
+          let from = NSHomeDirectory() + "/victim.txt"
+          var place: NSURL?
+          do { try FileManager.default.trashItem(at: URL(fileURLWithPath: from), resultingItemURL: &place) } catch { out += "trash: \(error)\n" }
+          out += "own, after trashing: \(rename(place?.path ?? "", from)) errno \(errno) at \(place?.path ?? "")\n"
+          try! out.write(toFile: "/tmp/probe.txt", atomically: true, encoding: .utf8)
+          SWIFT
+          swiftc "$RUNNER_TEMP/probe.swift" -o "$RUNNER_TEMP/Probe.app/Contents/MacOS/Probe"
+          touch ~/.Trash/planted.txt || true
+          defaults write "$RUNNER_TEMP/Probe.app/Contents/Info" CFBundleIdentifier xyz.animanoir.probe
+          defaults write "$RUNNER_TEMP/Probe.app/Contents/Info" CFBundleExecutable Probe
+          codesign -fs - "$RUNNER_TEMP/Probe.app"
+          open "$RUNNER_TEMP/Probe.app"; sleep 5; screencapture -x /tmp/probe.png; cat /tmp/probe.txt || true
+          csrutil status; sw_vers
       - name: Use it
         run: |
           mkdir shots
@@ -24,6 +45,7 @@ jobs:
           python3 .github/make-sounds.py "$RUNNER_TEMP/Field recordings"
           python3 .github/make-set.py "$RUNNER_TEMP/Field recordings/lamina_golpe+hits+metal.wav" "$RUNNER_TEMP/tema.als" "$HOME/Library/Application Support/Muesca/usage.plist"
           python3 .github/make-library.py "$RUNNER_TEMP/Samples" 20000
+          SetFile -d "01/02/2020 10:00:00" "$RUNNER_TEMP/Field recordings/balero_seco+mechanical+dry.wav"
           log stream --level info --style compact --predicate 'subsystem == "xyz.animanoir.muesca"' > shots/log.txt &
 
           # Leaves a strip of desktop on the right, to drop a sound on it
@@ -73,6 +95,33 @@ jobs:
           key 'key code 36'; sleep 1; screencapture -x shots/b3-saved.png; files "tagged" >> shots/tag-files.txt
           key 'keystroke "z" using command down'; sleep 1; screencapture -x shots/b4-undone.png; files "undone" >> shots/tag-files.txt
           test -f "$RUNNER_TEMP/Field recordings/sin_etiqueta.wav"
+          # Sort by creation date, then the other way round, where the one from 2020 comes first
+          key 'keystroke "f" using command down'; key 'keystroke "a" using command down'; key 'key code 51'; sleep 0.4
+          "$RUNNER_TEMP/mouse" 290 124; sleep 0.6; screencapture -x shots/s1-menu.png
+          key 'key code 125'; key 'key code 36'; sleep 0.6; "$RUNNER_TEMP/mouse" 290 124; sleep 0.4
+          for i in 1 2 3 4 5 6; do key 'key code 125'; done; key 'key code 36'; sleep 0.8
+          key 'keystroke "f" using command down'; key 'key code 125'; key 'key code 126 using option down'; sleep 0.8; screencapture -x shots/s2-oldest.png
+          key 'click menu item "Date Modified" of menu 1 of menu bar item "View" of menu bar 1 of process "Muesca"'; sleep 0.6; screencapture -x shots/s3-modified.png
+
+          # Delete with a right click and bring it back; the list moves on to the next sound
+          field="$RUNNER_TEMP/Field recordings"; touch "$field/refri_zumbido+drones.wav.asd"
+          key 'keystroke "f" using command down'; key 'keystroke "a" using command down'; key 'key code 51'; sleep 0.4; key 'key code 125'; sleep 0.4
+          "$RUNNER_TEMP/mouse" right 330 450; sleep 0.8; screencapture -x shots/d1-menu.png; key 'key code 53'; sleep 0.5
+          find_ "refri"
+          "$RUNNER_TEMP/mouse" right 450 230; sleep 0.5; key 'key code 125'; key 'key code 125'; key 'key code 36'; sleep 1.5
+          screencapture -x shots/d2-deleted.png; { files "deleted"; ls ~/.Trash; } >> shots/delete-files.txt
+          test ! -e "$field/refri_zumbido+drones.wav"; test ! -e "$field/refri_zumbido+drones.wav.asd"
+          key 'keystroke "z" using command down'; sleep 1; screencapture -x shots/d3-back.png; files "back" >> shots/delete-files.txt
+          # A sound that a Live Set uses: asks, and escape leaves it where it was
+          find_ "lamina"; key 'key code 51 using command down'; sleep 1; screencapture -x shots/d4-used.png; key 'key code 53'; sleep 0.5
+          test -f "$field/lamina_golpe+hits+metal.wav"
+          # All of them
+          key 'keystroke "f" using command down'; key 'keystroke "a" using command down'; key 'key code 51'; sleep 0.4; key 'key code 125'; sleep 0.4
+          key 'key code 51 using command down'; sleep 1.5; screencapture -x shots/d5-next.png
+          key 'keystroke "a" using command down'; sleep 0.3; key 'key code 51 using command down'; sleep 1; screencapture -x shots/d6-many.png
+          key 'click button 1 of sheet 1 of window 1 of process "Muesca"'; sleep 1.5; screencapture -x shots/d7-empty.png; files "all deleted" >> shots/delete-files.txt
+          key 'keystroke "z" using command down'; sleep 1; key 'keystroke "z" using command down'; sleep 1; screencapture -x shots/d8-all-back.png; files "all back" >> shots/delete-files.txt
+          test -f "$field/lamina_golpe+hits+metal.wav"; test -f "$field/refri_zumbido+drones.wav.asd"
           # A sound that a Live Set uses keeps its name, until told otherwise
           find_ "lamina"; screencapture -x shots/b5-used.png
           key 'keystroke "t"'; sleep 0.3; key 'keystroke "loud"'; key 'key code 36'; sleep 1; screencapture -x shots/b6-inside.png

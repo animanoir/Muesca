@@ -2,10 +2,14 @@ import Foundation
 import MuescaAudio
 import MuescaCore
 
-/// Writes tags to disk, one order after another, and remembers how to undo them.
+/// Tags and deletes files, one order after another, and remembers how to undo both.
 /// Files that a Live Set or a Max patch uses keep their name, and their tags go inside the file.
-final class Tagger: @unchecked Sendable {
+final class FileHistory: @unchecked Sendable {
     struct Outcome {
+        /// Sounds that went to the Trash, or that came back from it.
+        var trashed: [String] = []
+        var restored: [String] = []
+        var isAboutTrash = false
         var changes: [Retag] = []
         /// The files that kept their name.
         var kept = 0
@@ -14,10 +18,12 @@ final class Tagger: @unchecked Sendable {
         var canUndo = false
     }
 
-    private let queue = DispatchQueue(label: "muesca.tags", qos: .userInitiated)
+    private enum Step { case tags([Retag]), trash([Trashed]) }
+
+    private let queue = DispatchQueue(label: "muesca.files", qos: .userInitiated)
     private let usage: UsageIndex
     // Only touched on the queue.
-    private var history: [[Retag]] = []
+    private var history: [Step] = []
     /// Where files went. An order can have been given with the name that a sound had before the previous one was carried out.
     private var moved: [String: String] = [:]
 
@@ -40,17 +46,50 @@ final class Tagger: @unchecked Sendable {
                     outcome.problem = outcome.problem ?? error.localizedDescription
                 }
             }
-            if !outcome.changes.isEmpty { self.history = self.history.suffix(99) + [outcome.changes] }
+            if !outcome.changes.isEmpty { self.remember(.tags(outcome.changes)) }
         }
     }
 
-    func undo(then finish: @escaping @MainActor (Outcome) -> Void) {
+    /// Who uses these sounds, so as to ask before deleting them.
+    func users(of paths: [String], then finish: @escaping @MainActor ([String: [String]]) -> Void) {
+        queue.async {
+            let now = paths.map { (asked: $0, path: self.current($0)) }, users = self.usage.users(of: now.map(\.path))
+            let found = Dictionary(now.compactMap { one in users[one.path].map { (one.asked, $0) } }, uniquingKeysWith: { first, _ in first })
+            DispatchQueue.main.async { finish(found) }
+        }
+    }
+
+    func trash(_ paths: [String], then finish: @escaping @MainActor (Outcome) -> Void) {
         run(finish) { outcome in
-            for change in (self.history.popLast() ?? []).reversed() {
-                do { outcome.changes.append(try change.undone()) } catch {
+            outcome.isAboutTrash = true
+            var done: [Trashed] = []
+            for path in paths {
+                do { done.append(try Trashed.apply(self.current(path))) } catch {
                     outcome.failed += 1
                     outcome.problem = outcome.problem ?? error.localizedDescription
                 }
+            }
+            outcome.trashed = done.map(\.path)
+            if !done.isEmpty { self.remember(.trash(done)) }
+        }
+    }
+
+    private func remember(_ step: Step) { history = history.suffix(99) + [step] }
+
+    func undo(then finish: @escaping @MainActor (Outcome) -> Void) {
+        run(finish) { outcome in
+            func attempt(_ work: () throws -> Void) {
+                do { try work() } catch {
+                    outcome.failed += 1
+                    outcome.problem = outcome.problem ?? error.localizedDescription
+                }
+            }
+            switch self.history.popLast() {
+            case .tags(let changes): for change in changes.reversed() { attempt { outcome.changes.append(try change.undone()) } }
+            case .trash(let files):
+                outcome.isAboutTrash = true
+                for file in files { attempt { try file.restore(); outcome.restored.append(file.path) } }
+            case nil: break
             }
         }
     }

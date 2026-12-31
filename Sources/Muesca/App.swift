@@ -86,17 +86,12 @@ enum MainMenu {
             item("Edit Tags", #selector(MainWindowController.editTags(_:)), "l"),
             item("Cut Parts of This Sound", #selector(MainWindowController.toggleEditor(_:)), "e"),
         ])
-        let orders = zip(Order.allCases, ["Newest First", "Name", "Duration"]).map { order, title in
-            let entry = item(title, #selector(MainWindowController.changeOrder(_:)))
-            entry.tag = order.rawValue
-            return entry
-        }
         let looks = zip(Theme.Look.allCases, ["Light", "Dark", "Match System"]).map { look, title in
             let entry = item(title, #selector(MainWindowController.changeLook(_:)))
             entry.tag = look.rawValue
             return entry
         }
-        add(to: bar, "View", orders + [.separator()] + looks + [.separator(), item("Float over Other Apps", #selector(MainWindowController.toggleFloat(_:)), "t")])
+        add(to: bar, "View", Order.menuItems() + [.separator()] + looks + [.separator(), item("Float over Other Apps", #selector(MainWindowController.toggleFloat(_:)), "t")])
         add(to: bar, "Playback", [
             item("Play or Pause", #selector(MainWindowController.togglePlay(_:)), "p"),
             item("Stop", #selector(MainWindowController.stopPlaying(_:)), "."), .separator(),

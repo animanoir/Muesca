@@ -4,17 +4,19 @@ public struct FileStamp: Equatable, Sendable {
     public let path: String
     public let size: Int64
     public let modified: Double
+    public let created: Double
     /// Only filled in for new and changed files: reading it takes one more trip to the disk.
     public var ownTags: [String]?
 
-    public init(path: String, size: Int64, modified: Double) {
+    public init(path: String, size: Int64, modified: Double, created: Double = 0) {
         self.path = path
         self.size = size
         self.modified = modified
+        self.created = created
     }
 
     init(_ url: URL, _ values: URLResourceValues) {
-        self.init(path: url.path, size: Int64(values.fileSize ?? 0), modified: values.contentModificationDate?.timeIntervalSince1970 ?? 0)
+        self.init(path: url.path, size: Int64(values.fileSize ?? 0), modified: values.contentModificationDate?.timeIntervalSince1970 ?? 0, created: values.creationDate?.timeIntervalSince1970 ?? 0)
     }
 }
 
@@ -28,10 +30,12 @@ public struct ScanResult: Sendable {
 public struct Changes: Equatable, Sendable {
     public var changed: [FileStamp] = []
     public var removed: [String] = []
+    /// The same audio with another creation date, or with one that was not known.
+    public var dated: [String: Double] = [:]
     /// Directories where some file is still being written (a running recording). Scan them again shortly.
     public var unsettled: Set<String> = []
     public init() {}
-    public var isEmpty: Bool { changed.isEmpty && removed.isEmpty }
+    public var isEmpty: Bool { changed.isEmpty && removed.isEmpty && dated.isEmpty }
 }
 
 public enum Scanner {
@@ -43,7 +47,7 @@ public enum Scanner {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: root, isDirectory: &isDirectory), isDirectory.boolValue else { return nil }
 
-        var keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+        var keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey]
         #if os(macOS)
         keys.insert(.ubiquitousItemDownloadingStatusKey)
         #endif
@@ -98,7 +102,7 @@ public enum Scanner {
 
     /// One file, described exactly as a scan would.
     public static func stamp(_ url: URL) -> FileStamp? {
-        guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]) else { return nil }
+        guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .creationDateKey]) else { return nil }
         var stamp = FileStamp(url, values)
         stamp.ownTags = OwnTags.read(stamp.path)
         return stamp
@@ -110,7 +114,10 @@ public enum Scanner {
         var present = Set<String>(minimumCapacity: found.files.count)
         for file in found.files {
             present.insert(file.path)
-            if let old = known[file.path], old.size == file.size, old.modified == file.modified { continue }
+            if let old = known[file.path], old.size == file.size, old.modified == file.modified {
+                if old.created != file.created { out.dated[file.path] = file.created }
+                continue
+            }
             // abs: a clock that runs ahead (network drives) must not hide a file for good
             if abs(now - file.modified) < 2 { out.unsettled.insert((file.path as NSString).deletingLastPathComponent); continue }
             out.changed.append(file)

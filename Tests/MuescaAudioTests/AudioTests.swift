@@ -119,9 +119,12 @@ final class AudioTests: XCTestCase {
         let copy = dir.appendingPathComponent("copy.wav")
         try FileManager.default.copyItem(at: source, to: copy)
         try OwnTags.write(["dry"], to: source.path)
+        let day = Date(timeIntervalSince1970: 1_600_000_000)
+        try FileManager.default.setAttributes([.creationDate: day], ofItemAtPath: source.path)
         try CutWriter.replace(source, parts: half)
         try check(copy, source)
         XCTAssertEqual(OwnTags.read(source.path), ["dry"])
+        XCTAssertEqual(Scanner.stamp(source)?.created, day.timeIntervalSince1970)
     }
 
     func testZeroCrossing() throws {

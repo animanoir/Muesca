@@ -84,7 +84,8 @@ public enum CutWriter {
         // The list shows the newest first: a hair of difference keeps the pieces in their order, also when dragged together.
         let now = Date()
         for (i, file) in made.enumerated() {
-            try? FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-0.01 * Double(i))], ofItemAtPath: file.path)
+            let date = now.addingTimeInterval(-0.01 * Double(i))
+            try? FileManager.default.setAttributes([.modificationDate: date, .creationDate: date], ofItemAtPath: file.path)
         }
         return made
     }
@@ -95,6 +96,10 @@ public enum CutWriter {
         let (temporary, _) = try write(parts, of: source)
         defer { try? FileManager.default.removeItem(at: temporary.deletingLastPathComponent()) }
         try? OwnTags.write(OwnTags.read(source.path), to: temporary.path)
+        // It is still the sound of that day, modified now.
+        if let created = try? FileManager.default.attributesOfItem(atPath: source.path)[.creationDate] {
+            try? FileManager.default.setAttributes([.creationDate: created], ofItemAtPath: temporary.path)
+        }
         var trashed: NSURL?
         try FileManager.default.trashItem(at: source, resultingItemURL: &trashed)
         do {

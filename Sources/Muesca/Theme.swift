@@ -103,6 +103,8 @@ final class SlabButton: NSButton {
     /// An SF Symbol to draw instead of the title, which is still what VoiceOver reads.
     var symbol: String? { didSet { if symbol != oldValue { needsDisplay = true } } }
     var isPrimary = false
+    /// Draws the mark of a button that opens a menu.
+    var opensMenu = false
     /// Only these stay dark after a click.
     var isToggle = false { didSet { setButtonType(isToggle ? .pushOnPushOff : .momentaryChange) } }
 
@@ -122,7 +124,7 @@ final class SlabButton: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override var intrinsicContentSize: NSSize {
-        NSSize(width: ceil((title as NSString).size(withAttributes: [.font: Theme.font(14)]).width) + 28, height: 30)
+        NSSize(width: ceil((title as NSString).size(withAttributes: [.font: Theme.font(14)]).width) + (opensMenu ? 36 : 28), height: 30)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -133,6 +135,16 @@ final class SlabButton: NSButton {
         (on ? Theme.ink : Theme.line).setStroke()
         shape.stroke()
         let color = (on ? Theme.onInk : Theme.ink).withAlphaComponent(isEnabled ? 1 : 0.4)
+        if opensMenu {
+            Theme.draw(title, in: NSRect(x: 10, y: 0, width: bounds.width - 32, height: bounds.height), font: Theme.font(14), color: color)
+            let x = bounds.maxX - 15, y = bounds.midY, mark = NSBezierPath()
+            mark.move(to: NSPoint(x: x - 4, y: y - 2))
+            mark.line(to: NSPoint(x: x, y: y + 2))
+            mark.line(to: NSPoint(x: x + 4, y: y - 2))
+            mark.lineWidth = 1.5
+            color.setStroke()
+            return mark.stroke()
+        }
         guard let symbol else {
             return Theme.draw(title, in: bounds.insetBy(dx: 6, dy: 0), font: Theme.font(14), color: color, align: .center)
         }

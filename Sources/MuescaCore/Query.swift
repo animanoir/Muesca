@@ -7,7 +7,8 @@ public enum Source: Hashable, Sendable {
 }
 
 public enum Order: Int, CaseIterable, Sendable {
-    case newest, name, duration
+    // In the order of the menu. The numbers are saved in the preferences.
+    case created = 3, modified = 0, name = 1, duration = 2
 }
 
 /// "metal -loud" finds sounds with "metal" and without "loud".
@@ -59,7 +60,7 @@ public struct Snapshot: Sendable {
 
     public init() {}
 
-    public init(_ all: [Sound], folders roots: [String], order: Order) {
+    public init(_ all: [Sound], folders roots: [String], order: Order, isReversed: Bool = false) {
         var counts: [String: Int] = [:]
         for root in roots { folders[root] = 0 }
         for sound in all {
@@ -70,7 +71,8 @@ public struct Snapshot: Sendable {
         tags = counts.map { (name: $0.key, count: $0.value) }.sorted { ($1.count, $0.name) < ($0.count, $1.name) }
         // Ties fall back to the path so rows never swap places between two refreshes.
         switch order {
-        case .newest: sounds = all.sorted { $0.modified != $1.modified ? $0.modified > $1.modified : $0.path < $1.path }
+        case .created: sounds = all.sorted { $0.created != $1.created ? $0.created > $1.created : $0.path < $1.path }
+        case .modified: sounds = all.sorted { $0.modified != $1.modified ? $0.modified > $1.modified : $0.path < $1.path }
         case .duration:
             sounds = all.sorted {
                 let a = $0.info?.duration ?? 0, b = $1.info?.duration ?? 0
@@ -82,5 +84,6 @@ public struct Snapshot: Sendable {
                 return order == .orderedSame ? $0.path < $1.path : order == .orderedAscending
             }
         }
+        if isReversed { sounds.reverse() }
     }
 }
