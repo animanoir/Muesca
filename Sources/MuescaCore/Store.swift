@@ -11,9 +11,11 @@ public final class Store: @unchecked Sendable {
     private var db: OpaquePointer?
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-    public init(url: URL) throws {
-        guard sqlite3_open(url.path, &db) == SQLITE_OK else { throw lastError() }
+    /// A second store on the same file, only for `peaks`, can live on another thread: readers do not wait for the writer.
+    public init(url: URL, readOnly: Bool = false) throws {
+        guard sqlite3_open_v2(url.path, &db, readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK else { throw lastError() }
         sqlite3_busy_timeout(db, 2000)
+        if readOnly { return }
         try execute("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
         try execute("""
             CREATE TABLE IF NOT EXISTS folders (path TEXT PRIMARY KEY, position INTEGER NOT NULL);
@@ -48,19 +50,31 @@ public final class Store: @unchecked Sendable {
 
     public func sounds() throws -> [Sound] {
         var out: [Sound] = []
-        try query("SELECT path, size, modified, duration, rate, channels, peaks FROM sounds") { row in
-            var info: AudioInfo?
-            if sqlite3_column_type(row, 3) != SQLITE_NULL {
-                let count = Int(sqlite3_column_bytes(row, 6))
-                let bytes = sqlite3_column_blob(row, 6).map { [UInt8](UnsafeRawBufferPointer(start: $0, count: count)) } ?? []
-                info = AudioInfo(duration: sqlite3_column_double(row, 3), sampleRate: sqlite3_column_double(row, 4), channels: Int(sqlite3_column_int64(row, 5)), peaks: bytes)
+        try query("SELECT path, size, modified, duration, rate, channels FROM sounds") { row in
+            // Taking file names apart leaves temporary objects behind: without this they pile up until the last row.
+            draining {
+                var info: AudioInfo?
+                if sqlite3_column_type(row, 3) != SQLITE_NULL {
+                    info = AudioInfo(duration: sqlite3_column_double(row, 3), sampleRate: sqlite3_column_double(row, 4), channels: Int(sqlite3_column_int64(row, 5)))
+                }
+                out.append(Sound(path: text(row, 0), size: sqlite3_column_int64(row, 1), modified: sqlite3_column_double(row, 2), info: info))
             }
-            out.append(Sound(path: text(row, 0), size: sqlite3_column_int64(row, 1), modified: sqlite3_column_double(row, 2), info: info))
         }
         return out
     }
 
-    public func save(_ sounds: [Sound]) throws {
+    /// The waveform of one sound, or empty when it has not been read or cannot be.
+    public func peaks(_ path: String) throws -> [UInt8] {
+        var out: [UInt8] = []
+        try query("SELECT peaks FROM sounds WHERE path = ?", bind: { self.bind($0, 1, path) }, row: { row in
+            guard let bytes = sqlite3_column_blob(row, 0) else { return }
+            out = [UInt8](UnsafeRawBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(row, 0))))
+        })
+        return out
+    }
+
+    /// A sound saved without its peaks loses the ones it had: it is a new version of the file.
+    public func save(_ sounds: [Sound], peaks: [String: [UInt8]] = [:]) throws {
         try transaction {
             for sound in sounds {
                 try query("INSERT OR REPLACE INTO sounds VALUES (?, ?, ?, ?, ?, ?, ?)", bind: { row in
@@ -71,7 +85,7 @@ public final class Store: @unchecked Sendable {
                     sqlite3_bind_double(row, 4, info.duration)
                     sqlite3_bind_double(row, 5, info.sampleRate)
                     sqlite3_bind_int64(row, 6, Int64(info.channels))
-                    _ = info.peaks.withUnsafeBytes { sqlite3_bind_blob(row, 7, $0.baseAddress, Int32($0.count), Store.transient) }
+                    _ = (peaks[sound.path] ?? []).withUnsafeBytes { sqlite3_bind_blob(row, 7, $0.baseAddress, Int32($0.count), Store.transient) }
                 })
             }
         }
@@ -84,6 +98,14 @@ public final class Store: @unchecked Sendable {
     }
 
     // MARK: SQLite
+
+    private func draining(_ work: () -> Void) {
+        #if canImport(ObjectiveC)
+        autoreleasepool(invoking: work)
+        #else
+        work()
+        #endif
+    }
 
     private func lastError() -> StoreError {
         StoreError(description: db.flatMap { sqlite3_errmsg($0) }.map { String(cString: $0) } ?? "SQLite could not open the library")

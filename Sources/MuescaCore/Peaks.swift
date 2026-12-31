@@ -2,19 +2,25 @@ import Foundation
 
 /// Turns a stream of samples into a fixed number of peaks, so the whole file never sits in memory.
 public struct PeakBuilder {
+    /// Enough for a strip as wide as the window. The editor asks for many more.
     public static let columns = 1024
-    private var peaks = [Float](repeating: 0, count: PeakBuilder.columns)
+    private let columns: Int
+    private var peaks: [Float]
     private var position = 0
     private let total: Int
 
-    public init(totalFrames: Int) { total = max(1, totalFrames) }
+    public init(totalFrames: Int, columns: Int = PeakBuilder.columns) {
+        total = max(1, totalFrames)
+        self.columns = columns
+        peaks = [Float](repeating: 0, count: columns)
+    }
 
     public mutating func add(channels: [UnsafePointer<Float>], frames: Int) {
         var done = 0
         while done < frames {
             // A compressed file can report fewer frames than it has: the excess lands in the last column.
-            let column = min(PeakBuilder.columns - 1, (position * PeakBuilder.columns) / total)
-            let next = column == PeakBuilder.columns - 1 ? Int.max : ((column + 1) * total + PeakBuilder.columns - 1) / PeakBuilder.columns
+            let column = min(columns - 1, (position * columns) / total)
+            let next = column == columns - 1 ? Int.max : ((column + 1) * total + columns - 1) / columns
             let end = next == Int.max ? frames : min(frames, done + max(1, next - position))
             var top = peaks[column]
             for channel in channels {
@@ -33,7 +39,7 @@ public struct PeakBuilder {
     public func finish() -> [UInt8] {
         peaks.indices.map { i in
             // With fewer frames than columns, each frame fills all the columns it covers.
-            let source = total < PeakBuilder.columns ? (i * total / PeakBuilder.columns) * PeakBuilder.columns / total : i
+            let source = total < columns ? (i * total / columns) * columns / total : i
             return UInt8(max(0, min(255, (pow(min(1, peaks[source]), 0.6) * 255).rounded())))
         }
     }

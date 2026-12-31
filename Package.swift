@@ -5,9 +5,12 @@ let package = Package(
     name: "Muesca",
     platforms: [.macOS(.v14)],
     targets: [
-        // Everything that does not need AppKit or AVFoundation, so it can be tested alone.
+        // Names, folders, search, cuts and the database. Needs neither AppKit nor AVFoundation.
         .target(name: "MuescaCore"),
-        .executableTarget(name: "Muesca", dependencies: ["MuescaCore"]),
+        // Reads and writes audio files.
+        .target(name: "MuescaAudio", dependencies: ["MuescaCore"]),
+        .executableTarget(name: "Muesca", dependencies: ["MuescaCore", "MuescaAudio"]),
         .testTarget(name: "MuescaCoreTests", dependencies: ["MuescaCore"]),
+        .testTarget(name: "MuescaAudioTests", dependencies: ["MuescaAudio"]),
     ]
 )

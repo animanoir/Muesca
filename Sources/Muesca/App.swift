@@ -24,7 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
                 .appendingPathComponent("Muesca", isDirectory: true)
             try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
-            let library = try Library(store: Store(url: support.appendingPathComponent("library.sqlite")))
+            let library = try Library(at: support.appendingPathComponent("library.sqlite"))
             let controller = MainWindowController(library: library)
             self.controller = controller
             controller.showWindow(nil)
@@ -38,6 +38,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.runModal()
             NSApp.terminate(nil)
         }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let names = controller?.unsaved, !names.isEmpty else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = names.count == 1 ? "Quit without saving the cuts to “\(names[0])”?" : "Quit without saving the cuts to \(names.count) sounds?"
+        alert.informativeText = "The original files are untouched. Only the cuts would be lost."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Quit")
+        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -60,6 +70,8 @@ enum MainMenu {
         add(to: bar, "File", [
             item("Add Folder…", #selector(MainWindowController.addFolder(_:)), "o"),
             item("Show in Finder", #selector(MainWindowController.showInFinder(_:)), "r"), .separator(),
+            item("Save Cuts as New Sound", #selector(MainWindowController.saveCuts(_:)), "s"),
+            item("Replace Original with Cuts", #selector(MainWindowController.replaceWithCuts(_:)), "S"), .separator(),
             item("Close", #selector(NSWindow.performClose(_:)), "w"),
         ])
         // The text field needs these to answer ⌘C, ⌘V and ⌘A.
@@ -68,6 +80,7 @@ enum MainMenu {
             item("Cut", #selector(NSText.cut(_:)), "x"), item("Copy", #selector(NSText.copy(_:)), "c"),
             item("Paste", #selector(NSText.paste(_:)), "v"), item("Select All", #selector(NSText.selectAll(_:)), "a"), .separator(),
             item("Find", #selector(MainWindowController.focusSearch(_:)), "f"),
+            item("Cut Parts of This Sound", #selector(MainWindowController.toggleEditor(_:)), "e"),
         ])
         let orders = zip(Order.allCases, ["Newest First", "Name", "Duration"]).map { order, title in
             let entry = item(title, #selector(MainWindowController.changeOrder(_:)))

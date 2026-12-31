@@ -12,6 +12,7 @@ enum Theme {
     static let onInk = color(0xF3F5F5)
     static let accent = color(0xC2410C)
     static let marked = color(0xF3D5C6)
+    static let gone = color(0xD9DFE0)
 
     enum Weight: String { case regular = "Regular", medium = "Medium", semibold = "SemiBold" }
 
@@ -73,6 +74,8 @@ final class SlabButton: NSButton {
     /// An SF Symbol to draw instead of the title, which is still what VoiceOver reads.
     var symbol: String? { didSet { if symbol != oldValue { needsDisplay = true } } }
     var isPrimary = false
+    /// Only these stay dark after a click.
+    var isToggle = false { didSet { setButtonType(isToggle ? .pushOnPushOff : .momentaryChange) } }
 
     convenience init(_ title: String, target: AnyObject?, action: Selector) {
         self.init(frame: .zero)
@@ -81,6 +84,7 @@ final class SlabButton: NSButton {
         self.action = action
         font = Theme.font(14)
         isBordered = false
+        isToggle = false
         translatesAutoresizingMaskIntoConstraints = false
     }
 
@@ -93,7 +97,7 @@ final class SlabButton: NSButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let on = isPrimary != (state == .on || isHighlighted)
+        let on = isPrimary != (isToggle && state == .on || isHighlighted)
         let shape = Theme.slab(bounds.insetBy(dx: 0.5, dy: 0.5), radius: 10)
         (on ? Theme.ink : Theme.field).setFill()
         shape.fill()
@@ -120,8 +124,17 @@ final class FillView: NSView {
     override func draw(_ dirtyRect: NSRect) { fill.setFill(); bounds.fill() }
 }
 
-/// Only the knob: with a mouse, macOS would otherwise paint a white channel over the background.
-final class BareScroller: NSScroller {
-    override class var isCompatibleWithOverlayScrollers: Bool { true }
-    override func draw(_ dirtyRect: NSRect) { drawKnob() }
+/// Scroll bars that float over the content. With a mouse plugged in, macOS would otherwise add a white channel for them.
+final class ClearScrollView: NSScrollView {
+    override var scrollerStyle: NSScroller.Style { get { .overlay } set {} }
+
+    convenience init(_ document: NSView) {
+        self.init(frame: .zero)
+        documentView = document
+        drawsBackground = false
+        hasVerticalScroller = true
+        autohidesScrollers = true
+        super.scrollerStyle = .overlay
+        translatesAutoresizingMaskIntoConstraints = false
+    }
 }

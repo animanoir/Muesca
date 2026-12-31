@@ -45,6 +45,78 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(SoundName(fileName: SoundName(base: "x", tags: tags, ext: "wav").fileName).tags, tags)
     }
 
+    func testNextVersion() {
+        func next(_ name: String, _ taken: Set<String> = []) -> String { SoundName(fileName: name).nextVersion(taken: taken).fileName }
+        XCTAssertEqual(next("pasos+field+steps.wav"), "pasos-2+field+steps.wav")
+        XCTAssertEqual(next("pasos.wav", ["pasos", "pasos-2", "pasos-3"]), "pasos-4.wav")
+        XCTAssertEqual(next("pasos-2.wav", ["pasos-2"]), "pasos-3.wav")
+        XCTAssertEqual(next("take-0042.wav"), "take-0042-2.wav")
+        XCTAssertEqual(next("lo-fi.wav"), "lo-fi-2.wav")
+        XCTAssertEqual(next("-5.wav"), "-5-2.wav")
+    }
+
+    // MARK: Cuts
+
+    func testCuts() {
+        var cuts = Cuts(duration: 10)
+        XCTAssertEqual(cuts.kept, [0...10])
+        cuts.remove(2...3)
+        cuts.remove(5...6)
+        XCTAssertEqual(cuts.kept, [0...2, 3...5, 6...10])
+        XCTAssertEqual(cuts.length, 8, accuracy: 1e-9)
+        cuts.remove(2.5...5.5) // joins the two
+        XCTAssertEqual(cuts.removed, [2...6])
+        cuts.undo()
+        XCTAssertEqual(cuts.removed, [2...3, 5...6])
+        XCTAssertTrue(cuts.restore(at: 2.5))
+        XCTAssertFalse(cuts.restore(at: 4))
+        XCTAssertEqual(cuts.removed, [5...6])
+        cuts.change(0, to: 5...7)
+        XCTAssertEqual(cuts.kept, [0...5, 7...10])
+        cuts.keepOnly(1...8)
+        XCTAssertEqual(cuts.kept, [1...5, 7...8])
+        while cuts.canUndo { cuts.undo() }
+        XCTAssertTrue(cuts.isEmpty)
+    }
+
+    func testCutsAtTheEdges() {
+        var cuts = Cuts(duration: 4)
+        cuts.remove(-1...1)
+        cuts.remove(3.9995...9)
+        XCTAssertEqual(cuts.removed, [0...1], "a cut shorter than a click is not a cut")
+        cuts.remove(0.0005...0.9)
+        XCTAssertEqual(cuts.removed, [0...1])
+        cuts.remove(0...4)
+        XCTAssertEqual(cuts.kept, [])
+        XCTAssertEqual(cuts.length, 0)
+        XCTAssertEqual(Cuts(duration: 0).kept, [])
+        let before = cuts; cuts.remove(1...2)
+        XCTAssertEqual(cuts, before, "nothing new to undo")
+    }
+
+    func testPositionInsideCuts() {
+        var cuts = Cuts(duration: 10)
+        cuts.remove(2...3); cuts.remove(5...6)
+        XCTAssertEqual(cuts.kept(from: 2.5), [3...5, 6...10])
+        XCTAssertEqual(cuts.kept(from: 4), [4...5, 6...10])
+        XCTAssertEqual(Cuts.position(after: 1, in: cuts.kept), 1)
+        XCTAssertEqual(Cuts.position(after: 2.5, in: cuts.kept), 3.5)
+        XCTAssertEqual(Cuts.position(after: 4.5, in: cuts.kept), 6.5)
+        XCTAssertEqual(Cuts.position(after: 99, in: cuts.kept), 10)
+    }
+
+    func testLiveSets() {
+        func set(_ body: String) -> Data { Data("<Ableton><SampleRef><FileRef>\(body)</FileRef></SampleRef></Ableton>".utf8) }
+        let new = set("<RelativePath Value=\"../kick.wav\" /><Path Value=\"/m/R&amp;B/kick.wav\" />")
+        XCTAssertTrue(LiveSet.uses("/m/R&B/kick.wav", xml: new))
+        XCTAssertFalse(LiveSet.uses("/other/kick.wav", xml: new), "same name, another file")
+        let old = set("<Name Value=\"kick.wav\" />")
+        XCTAssertTrue(LiveSet.uses("/anywhere/kick.wav", xml: old))
+        XCTAssertFalse(LiveSet.uses("/anywhere/bigkick.wav", xml: old))
+        let accent = "/m/lámina.wav"
+        XCTAssertTrue(LiveSet.uses(accent.decomposedStringWithCanonicalMapping, xml: set("<Path Value=\"\(accent.precomposedStringWithCanonicalMapping)\" />")))
+    }
+
     // MARK: Folders
 
     func testScanFindsAudioInSubfolders() throws {
@@ -154,17 +226,26 @@ final class CoreTests: XCTestCase {
         let url = dir.appendingPathComponent("library.sqlite")
         var a = Sound(path: "/m/ñandú's.wav", size: 7, modified: 1234.56789)
         let b = Sound(path: "/m/b.wav", size: 1, modified: 2)
-        a.info = AudioInfo(duration: 1.5, sampleRate: 48000, channels: 2, peaks: (0..<1024).map { UInt8($0 % 256) })
+        a.info = AudioInfo(duration: 1.5, sampleRate: 48000, channels: 2)
+        let wave = (0..<1024).map { UInt8($0 % 256) }
         var c = Sound(path: "/m/c.wav", size: 1, modified: 2); c.info = .unreadable
         do {
             let store = try Store(url: url)
             try store.setFolders(["/z", "/a"])
-            try store.save([a, b, c])
+            try store.save([a, b, c], peaks: [a.path: wave])
             try store.remove([b.path])
         }
         let store = try Store(url: url)
         XCTAssertEqual(try store.folders(), ["/z", "/a"])
         XCTAssertEqual(try store.sounds().sorted { $0.path < $1.path }, [a, c].sorted { $0.path < $1.path })
+        let reader = try Store(url: url, readOnly: true)
+        XCTAssertEqual(try reader.peaks(a.path), wave)
+        XCTAssertEqual(try reader.peaks(c.path), [])
+        XCTAssertEqual(try reader.peaks("/not/here.wav"), [])
+        // the reader sees what the writer saves later
+        try store.save([c], peaks: [c.path: [1, 2, 3]])
+        XCTAssertEqual(try reader.peaks(c.path), [1, 2, 3])
+        XCTAssertThrowsError(try reader.save([b]))
     }
 
     // MARK: Peaks
@@ -194,6 +275,15 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(peaks(odd, chunk: 4096), direct)
     }
 
+    func testPeaksWithMoreColumns() {
+        var builder = PeakBuilder(totalFrames: 1000, columns: 250)
+        var samples = [Float](repeating: 0, count: 1000); samples[501] = 1
+        builder.add(channels: [UnsafePointer(samples)], frames: 1000)
+        let peaks = builder.finish()
+        XCTAssertEqual(peaks.count, 250)
+        XCTAssertEqual(peaks.firstIndex(of: 255), 125)
+    }
+
     func testPeaksOfOddFiles() {
         XCTAssertEqual(peaks([1, 1, 1], chunk: 3), [UInt8](repeating: 255, count: 1024))
         XCTAssertEqual(peaks([Float](repeating: 0.5, count: 5000), total: 100, chunk: 512).count, 1024)
@@ -221,10 +311,12 @@ final class CoreTests: XCTestCase {
             print("50,000 sounds, \(what): \(Int(Date().timeIntervalSince(start) * 1000)) ms")
             return result
         }
-        let info = AudioInfo(duration: 1, sampleRate: 48000, channels: 2, peaks: [UInt8](repeating: 9, count: 1024))
+        let info = AudioInfo(duration: 1, sampleRate: 48000, channels: 2)
+        let wave = [UInt8](repeating: 9, count: 1024)
         let all = (0..<50_000).map { Sound(path: "/Users/oscar/Music/sonidos/pack \($0 % 400)/Kicks/BD Kick \($0)+metal+t\($0 % 9).wav", size: 1, modified: Double($0 % 7000), info: info) }
         let store = try Store(url: dir.appendingPathComponent("big.sqlite"))
-        try time("save") { try store.save(all) }
+        try time("save") { try store.save(all, peaks: Dictionary(uniqueKeysWithValues: all.map { ($0.path, wave) })) }
+        try time("40 waveforms") { for sound in all.prefix(40) { XCTAssertEqual(try store.peaks(sound.path).count, 1024) } }
         XCTAssertEqual(try time("load") { try store.sounds() }.count, all.count)
         for order in Order.allCases { _ = time("snapshot by \(order)") { Snapshot(all, folders: ["/Users/oscar/Music/sonidos", "/x"], order: order) } }
         let snapshot = Snapshot(all, folders: [], order: .newest)

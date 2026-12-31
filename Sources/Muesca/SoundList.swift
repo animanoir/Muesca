@@ -5,6 +5,7 @@ final class StripTable: NSTableView {
     var onSpace: () -> Void = {}
     var onReturn: () -> Void = {}
     var onEscape: () -> Void = {}
+    var onEdit: () -> Void = {}
     var onCopy: () -> Void = {}
 
     override func keyDown(with event: NSEvent) {
@@ -12,6 +13,7 @@ final class StripTable: NSTableView {
         case 49: onSpace()
         case 36, 76: onReturn()
         case 53: onEscape()
+        case _ where event.charactersIgnoringModifiers == "e" && !event.modifierFlags.contains(.command): onEdit()
         default: super.keyDown(with: event)
         }
     }
@@ -25,6 +27,7 @@ final class StripTable: NSTableView {
 /// The strips. A row is a sound, its length is the duration, and dragging it out hands over the file itself.
 final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var sound: (String) -> Sound? = { _ in nil }
+    var peaks: (String) -> [UInt8] = { _ in [] }
     /// The user moved to this one sound, or to none or several.
     var onOpen: (String?) -> Void = { _ in }
     var onSeek: (Double) -> Void = { _ in }
@@ -63,13 +66,7 @@ final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         table.action = #selector(clicked)
         table.onCopy = { [weak self] in self?.copySelection() }
 
-        let scroll = NSScrollView()
-        scroll.documentView = table
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.verticalScroller = BareScroller()
-        scroll.scrollerStyle = .overlay
-        scroll.autohidesScrollers = true
+        let scroll = ClearScrollView(table)
         for view in [ruler, scroll] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
@@ -113,6 +110,23 @@ final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         askForWaves()
     }
 
+    func revealOpen() { if let openRow { table.scrollRowToVisible(openRow) } }
+
+    /// Selects these sounds and shows the first, without playing them. False when none is in the list.
+    func select(_ wanted: [String]) -> Bool {
+        let keep = Set(wanted), rows = IndexSet(paths.indices.filter { keep.contains(paths[$0]) })
+        guard let first = rows.first else { return false }
+        isUpdating = true
+        openRow = rows.count == 1 ? first : nil
+        table.selectRowIndexes(rows, byExtendingSelection: false)
+        isUpdating = false
+        table.noteHeightOfRows(withIndexesChanged: IndexSet(paths.indices))
+        table.scrollRowToVisible(first)
+        redrawVisible()
+        askForWaves()
+        return true
+    }
+
     func redraw(_ changed: Set<String>) {
         eachVisible { row, view in if changed.contains(paths[row]) { configure(view, row) } }
     }
@@ -148,7 +162,7 @@ final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     private func configure(_ view: StripView, _ row: Int) {
         let path = paths[row]
-        view.show(sound(path), row == openRow ? .open : table.isRowSelected(row) ? .marked : .plain)
+        view.show(sound(path), peaks(path), row == openRow ? .open : table.isRowSelected(row) ? .marked : .plain)
     }
 
     private func copySelection() {
@@ -207,6 +221,7 @@ final class StripView: NSTableCellView {
     static let nameWidth: CGFloat = 200, tagWidth: CGFloat = 160
 
     private var sound: Sound?
+    private var peaks: [UInt8] = []
     private var look = Look.plain
     private let head = FillView(Theme.accent)
 
@@ -221,9 +236,10 @@ final class StripView: NSTableCellView {
     required init?(coder: NSCoder) { fatalError("not used") }
     override var isFlipped: Bool { true }
 
-    func show(_ sound: Sound?, _ look: Look) {
+    func show(_ sound: Sound?, _ peaks: [UInt8], _ look: Look) {
         if look != .open || sound?.path != self.sound?.path { head.isHidden = true }
         self.sound = sound
+        self.peaks = peaks
         self.look = look
         needsDisplay = true
         setAccessibilityLabel(sound.map { ([$0.name.base] + $0.name.tags).joined(separator: ", ") })
@@ -262,7 +278,7 @@ final class StripView: NSTableCellView {
         }
         Theme.strip.setFill()
         strip.fill()
-        Theme.drawWave(info.peaks, in: strip, color: Theme.ink)
+        Theme.drawWave(peaks, in: strip, color: Theme.ink)
     }
 
     private func drawOpen(_ sound: Sound) {
@@ -283,8 +299,8 @@ final class StripView: NSTableCellView {
         Theme.draw(facts.joined(separator: " · "), in: NSRect(x: 24 + width, y: 8, width: bounds.width - width - 36, height: 28), font: Theme.font(14), color: Theme.dim)
         NSColor.white.setFill()
         openWave.fill()
-        guard let info = sound.info else { return Theme.draw("Reading…", in: openWave, font: Theme.font(14), color: Theme.dim, align: .center) }
-        Theme.drawWave(info.peaks, in: openWave, color: Theme.ink)
+        guard sound.info != nil else { return Theme.draw("Reading…", in: openWave, font: Theme.font(14), color: Theme.dim, align: .center) }
+        Theme.drawWave(peaks, in: openWave, color: Theme.ink)
     }
 
     /// While dragging, show the strip that is being carried instead of nothing.

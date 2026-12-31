@@ -2,22 +2,6 @@ import AVFoundation
 import MuescaCore
 import os
 
-enum AudioProbe {
-    /// Decodes the file once, in small pieces.
-    static func read(_ url: URL) -> AudioInfo {
-        guard let file = try? AVAudioFile(forReading: url), file.length > 0,
-              let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 1 << 16)
-        else { return .unreadable }
-        let format = file.processingFormat
-        var peaks = PeakBuilder(totalFrames: Int(file.length))
-        while file.framePosition < file.length {
-            guard (try? file.read(into: buffer)) != nil, buffer.frameLength > 0, let data = buffer.floatChannelData else { break }
-            peaks.add(channels: (0..<Int(format.channelCount)).map { UnsafePointer(data[$0]) }, frames: Int(buffer.frameLength))
-        }
-        return AudioInfo(duration: Double(file.length) / format.sampleRate, sampleRate: format.sampleRate, channels: Int(format.channelCount), peaks: peaks.finish())
-    }
-}
-
 /// What is playing and where it is. The audio itself is the deck's job.
 @MainActor
 final class Player {
@@ -37,6 +21,8 @@ final class Player {
     /// Where playback started, and where it rests while it is not moving. From 0 to 1.
     private var origin = 0.0
     private var place = 0.0
+    /// When some parts are skipped, the ones that sound. In seconds of the original.
+    private var parts: [Cuts.Part]?
 
     init() {
         deck.onDeviceChange = { [weak self] in
@@ -52,10 +38,12 @@ final class Player {
         state = .stopped
     }
 
-    func play(_ path: String, from fraction: Double = 0) {
+    /// With `parts`, only those sound, one after another, and `fraction` is where the first one begins.
+    func play(_ path: String, from fraction: Double = 0, parts: [Cuts.Part]? = nil) {
         prepare(path, at: fraction)
+        self.parts = parts
         state = .loading
-        deck.play(URL(fileURLWithPath: path), from: fraction) { [weak self] result in
+        deck.play(URL(fileURLWithPath: path), from: fraction, parts: parts) { [weak self] result in
             guard let self else { return }
             switch result {
             case .success(let duration):
@@ -84,7 +72,9 @@ final class Player {
 
     /// From 0 to 1.
     var progress: Double {
-        if state == .playing, duration > 0, let elapsed = deck.elapsed { place = min(1, origin + elapsed / duration) }
+        if state == .playing, duration > 0, let elapsed = deck.elapsed {
+            place = min(1, parts.map { Cuts.position(after: elapsed, in: $0) / duration } ?? origin + elapsed / duration)
+        }
         return place
     }
 
@@ -95,6 +85,7 @@ final class Player {
         if path != self.path { duration = 0 }
         self.path = path
         hasFailed = false
+        parts = nil
         origin = fraction
         place = fraction
     }
@@ -126,13 +117,13 @@ final class Deck: @unchecked Sendable {
     func setVolume(_ volume: Float) { queue.async { self.engine.mainMixerNode.outputVolume = volume } }
 
     /// `started` gets the duration. Both closures are called on the main thread, and only if nothing else was asked meanwhile.
-    func play(_ url: URL, from fraction: Double, started: @escaping @MainActor (Result<Double, Error>) -> Void, ended: @escaping @MainActor () -> Void) {
+    func play(_ url: URL, from fraction: Double, parts: [Cuts.Part]?, started: @escaping @MainActor (Result<Double, Error>) -> Void, ended: @escaping @MainActor () -> Void) {
         let mine = next()
         queue.async {
             // Holding an arrow key asks for dozens of sounds: open only the last one.
             guard self.isCurrent(mine) else { return }
             self.node.stop()
-            let result = Result { try self.start(url, from: fraction, turn: mine, ended: ended) }
+            let result = Result { try self.start(url, from: fraction, parts: parts, turn: mine, ended: ended) }
             DispatchQueue.main.async { if self.isCurrent(mine) { started(result) } }
         }
     }
@@ -150,21 +141,31 @@ final class Deck: @unchecked Sendable {
         return Double(max(0, time.sampleTime)) / time.sampleRate
     }
 
-    private func start(_ url: URL, from fraction: Double, turn mine: Int, ended: @escaping @MainActor () -> Void) throws -> Double {
+    private func start(_ url: URL, from fraction: Double, parts: [Cuts.Part]?, turn mine: Int, ended: @escaping @MainActor () -> Void) throws -> Double {
         let file = try AVAudioFile(forReading: url)
-        let first = AVAudioFramePosition(Double(file.length) * max(0, min(0.999, fraction)))
-        let frames = AVAudioFrameCount(clamping: file.length - first)
-        guard frames > 0 else { throw Empty() }
-        if format != file.processingFormat {
-            engine.connect(node, to: engine.mainMixerNode, format: file.processingFormat)
-            format = file.processingFormat
+        let format = file.processingFormat, rate = format.sampleRate
+        let ranges: [(first: AVAudioFramePosition, frames: AVAudioFrameCount)]
+        if let parts {
+            ranges = parts.map { part in
+                let first = AVAudioFramePosition((part.lowerBound * rate).rounded())
+                return (first, AVAudioFrameCount(clamping: min(file.length, AVAudioFramePosition((part.upperBound * rate).rounded())) - first))
+            }.filter { $0.frames > 0 }
+        } else {
+            let first = AVAudioFramePosition(Double(file.length) * max(0, min(0.999, fraction)))
+            ranges = [(first, AVAudioFrameCount(clamping: file.length - first))]
         }
-        node.scheduleSegment(file, startingFrame: first, frameCount: frames, at: nil, completionCallbackType: .dataPlayedBack) { _ in
+        guard let last = ranges.last, last.frames > 0 else { throw Empty() }
+        if self.format != format {
+            engine.connect(node, to: engine.mainMixerNode, format: format)
+            self.format = format
+        }
+        for range in ranges.dropLast() { node.scheduleSegment(file, startingFrame: range.first, frameCount: range.frames, at: nil) }
+        node.scheduleSegment(file, startingFrame: last.first, frameCount: last.frames, at: nil, completionCallbackType: .dataPlayedBack) { _ in
             DispatchQueue.main.async { if self.isCurrent(mine) { ended() } }
         }
         if !engine.isRunning { try engine.start() }
         node.play()
-        return Double(file.length) / file.processingFormat.sampleRate
+        return Double(file.length) / rate
     }
 
     private func next() -> Int { turn.withLock { $0 += 1; return $0 } }

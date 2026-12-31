@@ -41,11 +41,34 @@ jobs:
           "$RUNNER_TEMP/mouse" 96 655; sleep 0.5; screencapture -x shots/3-stopped.png
           "$RUNNER_TEMP/mouse" 40 655; sleep 0.6; "$RUNNER_TEMP/mouse" 40 655; sleep 0.3; screencapture -x shots/4-paused.png
 
+          # Cut two parts out with the mouse and save; then turn what is left of the result into pieces
+          key 'keystroke "f" using command down'; key 'keystroke "escalera"'; sleep 0.5
+          key 'key code 125'; sleep 0.5; key 'keystroke "e"'; sleep 1
+          "$RUNNER_TEMP/mouse" 330 420 420 420; key 'key code 51'; sleep 0.3
+          "$RUNNER_TEMP/mouse" 600 420 700 420; key 'key code 51'; sleep 0.3
+          "$RUNNER_TEMP/mouse" 480 420 540 420; sleep 0.3
+          screencapture -x shots/a1-selected.png
+          key 'key code 49'; sleep 0.25; screencapture -x shots/a2-listening.png; sleep 2
+          key 'key code 53'; key 'key code 36'; sleep 1.2; screencapture -x shots/a3-result.png
+          key 'keystroke "s" using command down'; sleep 2
+          screencapture -x shots/a4-saved.png
+          key 'keystroke "e"'; sleep 1
+          "$RUNNER_TEMP/mouse" 400 420 460 420; key 'key code 51'; sleep 0.3
+          "$RUNNER_TEMP/mouse" 520 420 560 420; key 'key code 51'; sleep 0.3
+          key 'keystroke "z" using command down'; sleep 0.3; screencapture -x shots/a5-undone.png
+          "$RUNNER_TEMP/mouse" 545 585; sleep 2; screencapture -x shots/a6-pieces.png
+          key 'key code 126'; sleep 0.3; key 'keystroke "e"'; sleep 1
+          "$RUNNER_TEMP/mouse" 300 420 700 420; key 'keystroke "c"'; sleep 0.3
+          key 'keystroke "s" using {command down, shift down}'; sleep 4; screencapture -x shots/a7-replaced.png
+          ls -lR "$RUNNER_TEMP/Field recordings" | tee shots/cut-files.txt
+          pgrep -x Muesca
+          key 'keystroke "f" using command down'; key 'keystroke "a" using command down'; key 'key code 51'
+
           # A large library, played while its waveforms are being read
           open -a "$PWD/build/Muesca.app" "$RUNNER_TEMP/Samples"
           sleep 4
           usage "reading"
-          key 'keystroke "f" using command down'; key 'keystroke "sample"'
+          key 'keystroke "f" using command down'; key 'keystroke "a" using command down'; key 'keystroke "sample"'
           key 'key code 125'
           for i in $(seq 12); do sleep 0.7; key 'key code 125'; done
           screencapture -x shots/5-reading.png

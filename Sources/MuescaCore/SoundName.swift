@@ -29,6 +29,19 @@ public struct SoundName: Equatable, Sendable {
         }
     }
 
+    /// The name for a new version: "x" gives "x-2", and "x-2" gives "x-3". `taken` are the bases already in the folder.
+    public func nextVersion(taken: Set<String>) -> SoundName {
+        var root = base, number = 1
+        if let dash = base.lastIndex(of: "-"), dash != base.startIndex {
+            let digits = base[base.index(after: dash)...]
+            // "take-0042" is a counter of the recorder, not a version of ours
+            if let n = Int(digits), n >= 2, n < 1000, digits.first != "0" { root = String(base[..<dash]); number = n }
+        }
+        var name = self
+        repeat { number += 1; name.base = "\(root)-\(number)" } while taken.contains(name.base)
+        return name
+    }
+
     public var fileName: String {
         let stem = ([base] + tags).joined(separator: "+")
         return ext.isEmpty ? stem : stem + "." + ext

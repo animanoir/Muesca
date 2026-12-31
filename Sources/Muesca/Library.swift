@@ -1,4 +1,5 @@
 import AppKit
+import MuescaAudio
 import MuescaCore
 
 /// The folders and every sound in them. Lives on the main thread; scanning, reading audio and SQLite do not.
@@ -21,6 +22,8 @@ final class Library {
     var isYielding = false { didSet { if !isYielding { readNext() } } }
 
     private let store: Store
+    /// Only for waveforms, from the main thread: one takes some microseconds.
+    private let reader: Store
     private let storeQueue = DispatchQueue(label: "muesca.store", qos: .utility)
     private let scanQueue = DispatchQueue(label: "muesca.scan", qos: .userInitiated)
     private let readQueue = DispatchQueue(label: "muesca.read", qos: .utility, attributes: .concurrent)
@@ -35,9 +38,13 @@ final class Library {
     private var backlog: [String] = []
     private var urgent: [String] = []
     private var finished: Set<String> = []
+    /// Waveforms on their way to the database, and the ones seen lately.
+    private var unsaved: [String: [UInt8]] = [:]
+    private var recent: [String: [UInt8]] = [:]
 
-    init(store: Store) throws {
-        self.store = store
+    init(at url: URL) throws {
+        store = try Store(url: url)
+        reader = try Store(url: url, readOnly: true)
         folders = try store.folders()
     }
 
@@ -58,6 +65,32 @@ final class Library {
                 self.onChange()
                 self.folders.forEach(self.refresh)
             }
+        }
+    }
+
+    /// Empty while it has not been read, and when it cannot be.
+    func peaks(_ path: String) -> [UInt8] {
+        if let peaks = unsaved[path] ?? recent[path] { return peaks }
+        let peaks = (try? reader.peaks(path)) ?? []
+        if recent.count > 300 { recent = [:] }
+        if !peaks.isEmpty { recent[path] = peaks }
+        return peaks
+    }
+
+    /// Files that the app itself has just written: no need to wait for a scan to find them.
+    func take(_ urls: [URL]) {
+        let new = urls.compactMap(Scanner.stamp).map(Sound.init)
+        put(new)
+        write { try $0.save(new) }
+        read(new)
+        onChange()
+    }
+
+    private func put(_ list: [Sound]) {
+        for sound in list {
+            sounds[sound.path] = sound
+            recent[sound.path] = nil
+            unsaved[sound.path] = nil
         }
     }
 
@@ -133,7 +166,7 @@ final class Library {
         if let changes {
             let returned = offline.remove(folder) != nil
             let fresh = changes.changed.map(Sound.init)
-            for sound in fresh { sounds[sound.path] = sound }
+            put(fresh)
             for path in changes.removed { sounds[path] = nil }
             waiting.subtract(changes.removed)
             if !changes.isEmpty {
@@ -173,19 +206,20 @@ final class Library {
             guard waiting.remove(path) != nil, let sound = sounds[path] else { continue }
             active.insert(path)
             readQueue.async(qos: isUrgent ? .userInitiated : .utility) {
-                let info = autoreleasepool { AudioProbe.read(sound.url) }
+                let (info, peaks) = autoreleasepool { AudioProbe.read(sound.url) }
                 // A drive pulled out half way is not a broken file: leave it for the next scan.
                 let reachable = info.isReadable || FileManager.default.isReadableFile(atPath: path)
-                DispatchQueue.main.async { self.finish(sound, reachable ? info : nil) }
+                DispatchQueue.main.async { self.finish(sound, reachable ? info : nil, peaks) }
             }
         }
     }
 
-    private func finish(_ sound: Sound, _ info: AudioInfo?) {
+    private func finish(_ sound: Sound, _ info: AudioInfo?, _ peaks: [UInt8]) {
         active.remove(sound.path)
         if let info, let current = sounds[sound.path] {
             if current.size == sound.size, current.modified == sound.modified {
                 sounds[sound.path]?.info = info
+                unsaved[sound.path] = peaks
                 if finished.isEmpty {
                     // One screen update and one transaction for everything that ends within this window.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self.flush() }
@@ -202,14 +236,18 @@ final class Library {
         let paths = finished
         finished = []
         let done = paths.compactMap { sounds[$0] }
-        write { try $0.save(done) }
+        let peaks = unsaved.filter { paths.contains($0.key) }
+        write({ try $0.save(done, peaks: peaks) }, then: {
+            for (path, saved) in peaks where self.unsaved[path] == saved { self.unsaved[path] = nil }
+        })
         onInfo(paths)
     }
 
-    private func write(_ work: @escaping (Store) throws -> Void) {
+    private func write(_ work: @escaping (Store) throws -> Void, then finish: (@MainActor () -> Void)? = nil) {
         let store = store
         storeQueue.async {
             do { try work(store) } catch { NSLog("Muesca library: \(error)") }
+            if let finish { DispatchQueue.main.async { finish() } }
         }
     }
 }

@@ -10,6 +10,10 @@ public struct FileStamp: Equatable, Sendable {
         self.size = size
         self.modified = modified
     }
+
+    init(_ url: URL, _ values: URLResourceValues) {
+        self.init(path: url.path, size: Int64(values.fileSize ?? 0), modified: values.contentModificationDate?.timeIntervalSince1970 ?? 0)
+    }
 }
 
 public struct ScanResult: Sendable {
@@ -56,11 +60,7 @@ public enum Scanner {
             // Opening a file that lives only in iCloud would download it, and so would indexing a whole folder of them.
             if values.ubiquitousItemDownloadingStatus == .notDownloaded { continue }
             #endif
-            result.files.append(FileStamp(
-                path: url.path,
-                size: Int64(values.fileSize ?? 0),
-                modified: values.contentModificationDate?.timeIntervalSince1970 ?? 0
-            ))
+            result.files.append(FileStamp(url, values))
         }
         result.unreadable = failures.paths
         if failures.paths.contains(where: { $0 == root }) { return nil }
@@ -88,6 +88,11 @@ public enum Scanner {
         if directory == root { return nil }
         // Gone is not the same as not allowed to look.
         return FileManager.default.fileExists(atPath: directory) ? Changes() : changes(known: known, root: directory, found: ScanResult())
+    }
+
+    /// One file, described exactly as a scan would.
+    public static func stamp(_ url: URL) -> FileStamp? {
+        (try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])).map { FileStamp(url, $0) }
     }
 
     /// Compares a scan of `root` with what the library knows. Pure, so every case is testable.

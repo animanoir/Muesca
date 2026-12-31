@@ -1,23 +1,21 @@
 import Foundation
 
 /// What reading the audio itself tells us. Computed once per file version, then kept in the database.
+/// The waveform is not here on purpose: with tens of thousands of sounds it is most of the memory, and only a few are on screen.
 public struct AudioInfo: Equatable, Sendable {
     public var duration: Double
     public var sampleRate: Double
     public var channels: Int
-    /// `PeakBuilder.columns` values from 0 to 255, or empty when the file could not be decoded.
-    public var peaks: [UInt8]
 
-    public init(duration: Double, sampleRate: Double, channels: Int, peaks: [UInt8]) {
+    public init(duration: Double, sampleRate: Double, channels: Int) {
         self.duration = duration
         self.sampleRate = sampleRate
         self.channels = channels
-        self.peaks = peaks
     }
 
     /// Stored like any other result, so a broken file is not retried on every launch.
-    public static let unreadable = AudioInfo(duration: 0, sampleRate: 0, channels: 0, peaks: [])
-    public var isReadable: Bool { !peaks.isEmpty }
+    public static let unreadable = AudioInfo(duration: 0, sampleRate: 0, channels: 0)
+    public var isReadable: Bool { duration > 0 }
 }
 
 public struct Sound: Equatable, Sendable {

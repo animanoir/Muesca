@@ -6,12 +6,15 @@ final class TransportBar: NSView {
     var onPlay: () -> Void = {}
     var onStop: () -> Void = {}
     var onReveal: () -> Void = {}
+    var onEdit: () -> Void = {}
+    var isEditing = false { didSet { edit.state = isEditing ? .on : .off; edit.needsDisplay = true } }
     var onVolume: (Double) -> Void = { _ in }
     var onSeek: (Double) -> Void = { _ in } { didSet { scrub.onSeek = onSeek } }
 
     private let play = SlabButton("Play", target: nil, action: #selector(playPressed))
     private let stop = SlabButton("Stop", target: nil, action: #selector(stopPressed))
     private let mute = SlabButton("Mute", target: nil, action: #selector(mutePressed))
+    private let edit = SlabButton("Edit", target: nil, action: #selector(editPressed))
     private let name = NSTextField(labelWithString: "")
     private let tags = NSTextField(labelWithString: "")
     private let place = PlaceButton()
@@ -27,7 +30,9 @@ final class TransportBar: NSView {
         play.toolTip = "Play or pause (space)"
         stop.symbol = "stop.fill"
         stop.toolTip = "Stop (esc)"
-        for button in [play, stop, mute] { button.target = self }
+        edit.isToggle = true
+        edit.toolTip = "Cut parts of this sound (E)"
+        for button in [play, stop, mute, edit] { button.target = self }
         place.target = self
         place.action = #selector(placePressed)
         volume.target = self
@@ -51,7 +56,7 @@ final class TransportBar: NSView {
         facts.spacing = 14
         facts.alignment = .firstBaseline
 
-        for view in [play, stop, facts, scrub, time, mute, volume] as [NSView] {
+        for view in [play, stop, facts, edit, scrub, time, mute, volume] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -62,7 +67,9 @@ final class TransportBar: NSView {
             stop.widthAnchor.constraint(equalToConstant: 48), stop.heightAnchor.constraint(equalToConstant: 48),
 
             facts.leadingAnchor.constraint(equalTo: stop.trailingAnchor, constant: 20), facts.topAnchor.constraint(equalTo: topAnchor, constant: 10),
-            facts.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -16),
+            facts.trailingAnchor.constraint(lessThanOrEqualTo: edit.leadingAnchor, constant: -16),
+            edit.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16), edit.topAnchor.constraint(equalTo: topAnchor, constant: 7),
+            edit.widthAnchor.constraint(equalToConstant: 110), edit.heightAnchor.constraint(equalToConstant: 28),
             scrub.leadingAnchor.constraint(equalTo: facts.leadingAnchor), scrub.topAnchor.constraint(equalTo: topAnchor, constant: 40),
             scrub.heightAnchor.constraint(equalToConstant: 34),
             time.leadingAnchor.constraint(equalTo: scrub.trailingAnchor, constant: 8), time.centerYAnchor.constraint(equalTo: scrub.centerYAnchor),
@@ -85,7 +92,7 @@ final class TransportBar: NSView {
     }
 
     /// `sound` is nil until something has been picked. `problem` takes the place of the tags.
-    func show(_ sound: Sound?, place location: String, isPlaying: Bool, canStop: Bool, problem: String?) {
+    func show(_ sound: Sound?, peaks: [UInt8], place location: String, isPlaying: Bool, canStop: Bool, problem: String?) {
         name.stringValue = sound?.name.base ?? "Pick a sound to hear it"
         name.toolTip = sound?.path
         let list = sound?.name.tags ?? []
@@ -98,7 +105,8 @@ final class TransportBar: NSView {
         play.title = isPlaying ? "Pause" : "Play"
         stop.isEnabled = canStop
         scrub.isEnabled = sound != nil && problem == nil
-        scrub.peaks = sound?.info?.peaks ?? []
+        scrub.peaks = peaks
+        edit.isEnabled = isEditing || sound != nil && problem == nil
     }
 
     func showProgress(_ fraction: Double, duration: Double) {
@@ -117,6 +125,7 @@ final class TransportBar: NSView {
 
     @objc private func playPressed() { onPlay() }
     @objc private func stopPressed() { onStop() }
+    @objc private func editPressed() { onEdit() }
     @objc private func placePressed() { onReveal() }
     @objc private func volumeMoved() { onVolume(volume.doubleValue) }
     @objc private func mutePressed() { onVolume(volume.doubleValue == 0 ? loudness : 0) }

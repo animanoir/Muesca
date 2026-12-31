@@ -1,4 +1,5 @@
 import AppKit
+import MuescaAudio
 import MuescaCore
 import os
 
@@ -51,6 +52,20 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
     private let log = Logger(subsystem: "xyz.animanoir.muesca", category: "player")
     private var asked: TimeInterval?
 
+    private let editor = EditorView()
+    private var editorHeight: NSLayoutConstraint!
+    private var isEditing = false
+    /// Cuts not saved yet, by path, so going to another sound does not lose them. `modified` tells whether the file is still the same.
+    private var drafts: [String: (modified: Double, cuts: Cuts)] = [:]
+    private let editQueue = DispatchQueue(label: "muesca.edit", qos: .userInitiated)
+    /// The sound whose detailed waveform is worth decoding. Moving on makes the ones in the queue pointless.
+    private let wanted = OSAllocatedUnfairLock(initialState: "")
+    /// The user asked for the original, not for the result of the cuts.
+    private var hearsOriginal = false
+    /// Sounds to select as soon as they are in the list.
+    private var arriving: [String] = []
+    private var notice: String?
+
     init(library: Library) {
         self.library = library
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1360, height: 860), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
@@ -95,7 +110,7 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         status.lineBreakMode = .byTruncatingTail
         status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         floatButton = SlabButton("Float over Live", target: self, action: #selector(toggleFloat(_:)))
-        floatButton.setButtonType(.pushOnPushOff)
+        floatButton.isToggle = true
 
         let title = NSTextField(labelWithString: "Add the folders where you keep your sounds")
         title.font = Theme.font(20, .semibold)
@@ -107,7 +122,7 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         empty.spacing = 12
         [title, detail, SlabButton("Add folder", target: self, action: #selector(addFolder(_:)))].forEach(empty.addArrangedSubview)
 
-        for view in [picture, header, rule, sidebar, list, transport, empty] as [NSView] {
+        for view in [picture, header, rule, sidebar, list, editor, transport, empty] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
         }
@@ -115,6 +130,8 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
             view.translatesAutoresizingMaskIntoConstraints = false
             header.addSubview(view)
         }
+        editorHeight = editor.heightAnchor.constraint(equalToConstant: 0)
+        editor.isHidden = true
         NSLayoutConstraint.activate([
             picture.topAnchor.constraint(equalTo: root.topAnchor), picture.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             picture.leadingAnchor.constraint(equalTo: root.leadingAnchor), picture.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -124,7 +141,9 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
             rule.leadingAnchor.constraint(equalTo: root.leadingAnchor), rule.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             sidebar.topAnchor.constraint(equalTo: rule.bottomAnchor), sidebar.bottomAnchor.constraint(equalTo: transport.topAnchor),
             sidebar.leadingAnchor.constraint(equalTo: root.leadingAnchor), sidebar.widthAnchor.constraint(equalToConstant: 210),
-            list.topAnchor.constraint(equalTo: rule.bottomAnchor), list.bottomAnchor.constraint(equalTo: transport.topAnchor),
+            list.topAnchor.constraint(equalTo: rule.bottomAnchor), list.bottomAnchor.constraint(equalTo: editor.topAnchor),
+            editor.leadingAnchor.constraint(equalTo: list.leadingAnchor), editor.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            editor.bottomAnchor.constraint(equalTo: transport.topAnchor), editorHeight,
             list.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor), list.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             transport.leadingAnchor.constraint(equalTo: root.leadingAnchor), transport.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             transport.bottomAnchor.constraint(equalTo: root.bottomAnchor), transport.heightAnchor.constraint(equalToConstant: 86),
@@ -144,6 +163,7 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
             guard let self else { return }
             self.list.redraw(paths)
             if let path = self.player.path, paths.contains(path) { self.showPlayer() }
+            if self.isEditing, let path = self.list.openPath ?? self.player.path, paths.contains(path) { self.edit(path) }
             self.showStatus()
             // New durations only move rows when that is the order on screen, and then not many times per second.
             if self.order == .duration, self.library.reading == 0 || self.lastPrepared.timeIntervalSinceNow < -2 { self.prepare() }
@@ -153,12 +173,16 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         sidebar.onRemove = { [weak self] in self?.library.remove($0) }
         sidebar.onRescan = { [weak self] in self?.library.refresh($0) }
         list.sound = { [weak self] in self?.library.sounds[$0] }
+        list.peaks = { [weak self] in self?.library.peaks($0) ?? [] }
         list.onNeed = { [weak self] in self?.library.readFirst($0) }
         list.onOpen = { [weak self] path in
             // With none or several selected, what was playing goes on.
             guard let self, let path else { return }
+            self.arriving = []
+            if self.isEditing { self.edit(path) }
             if self.playOnSelect { self.play(path) } else { self.player.cue(path) }
         }
+        list.table.onEdit = { [weak self] in self?.toggleEditor(nil) }
         list.onSeek = { [weak self] in if let self, let path = self.list.openPath { self.play(path, from: $0) } }
         list.table.onReturn = { [weak self] in if let self, let path = self.list.openPath { self.play(path) } }
         for table in [list.table, sidebar.table] {
@@ -172,6 +196,8 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
             if let path = self?.player.path { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
         }
         transport.onVolume = { [weak self] in self?.setVolume($0) }
+        transport.onEdit = { [weak self] in self?.toggleEditor(nil) }
+        connectEditor()
         player.onChange = { [weak self] in self?.playerChanged() }
         setVolume(UserDefaults.standard.object(forKey: "volume") as? Double ?? 0.8)
         showPlayer()
@@ -220,6 +246,10 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
 
     private func filter() {
         list.show(Query(source: source, text: search.stringValue).filter(snapshot.sounds))
+        if let first = arriving.first, list.select(arriving) {
+            arriving = []
+            player.cue(first)
+        }
         showStatus()
     }
 
@@ -227,7 +257,16 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         var text = "\(list.paths.count.formatted()) of \(library.sounds.count.formatted()) sounds"
         if !library.isLoaded { text = "Opening the library…" }
         if library.reading > 0 { text += ", \(library.reading.formatted()) waveforms to read" }
-        status.stringValue = text
+        status.stringValue = notice ?? text
+        status.textColor = notice == nil ? Theme.dim : Theme.ink
+    }
+
+    private func say(_ text: String) {
+        notice = text
+        showStatus()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+            if self.notice == text { self.notice = nil; self.showStatus() }
+        }
     }
 
     // MARK: Playing
@@ -236,7 +275,15 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         let now = ProcessInfo.processInfo.systemUptime
         // Counted from the key press or click itself, when there is one behind this.
         asked = NSApp.currentEvent.map { now - $0.timestamp < 2 ? $0.timestamp : now } ?? now
-        player.play(path, from: fraction)
+        hearsOriginal = false
+        // While a sound is being cut, playing it means hearing the result.
+        if isEditing, editor.path == path, !editor.wave.cuts.isEmpty {
+            let cuts = editor.wave.cuts, parts = cuts.kept(from: fraction * cuts.duration)
+            if parts.isEmpty { return player.stop() }
+            player.play(path, from: parts[0].lowerBound / cuts.duration, parts: parts)
+        } else {
+            player.play(path, from: fraction)
+        }
     }
 
     private func playerChanged() {
@@ -261,7 +308,7 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
             problem = FileManager.default.fileExists(atPath: path) ? "this file can't be played" : "the file is not there, is its drive connected?"
         }
         let isPlaying = player.state == .playing || player.state == .loading
-        transport.show(sound, place: sound.map { Folders.place(of: $0.path, in: library.folders) } ?? "", isPlaying: isPlaying, canStop: isPlaying || player.state == .paused, problem: problem)
+        transport.show(sound, peaks: sound.map { library.peaks($0.path) } ?? [], place: sound.map { Folders.place(of: $0.path, in: library.folders) } ?? "", isPlaying: isPlaying, canStop: isPlaying || player.state == .paused, problem: problem)
         showProgress()
     }
 
@@ -270,6 +317,7 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         let duration = player.duration > 0 ? player.duration : player.path.flatMap { library.sounds[$0]?.info?.duration } ?? 0
         transport.showProgress(fraction, duration: duration)
         list.showProgress(player.state == .stopped ? nil : fraction, of: player.path)
+        if isEditing { editor.wave.showProgress(player.state == .stopped || editor.path != player.path ? nil : fraction * duration) }
     }
 
     @objc private func tick() {
@@ -286,6 +334,165 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         transport.showVolume(player.volume)
         UserDefaults.standard.set(player.volume, forKey: "volume")
     }
+
+    // MARK: Cutting
+
+    /// Names of the sounds with cuts that have not been saved.
+    var unsaved: [String] { drafts.keys.sorted().map { SoundName(fileName: ($0 as NSString).lastPathComponent).base } }
+
+    private func connectEditor() {
+        editor.onChange = { [weak self] cuts in
+            guard let self, let path = self.editor.path, let sound = self.library.sounds[path] else { return }
+            self.drafts[path] = cuts.isEmpty ? nil : (sound.modified, cuts)
+            if self.player.path == path { self.player.stop() } // what was sounding is no longer the result
+        }
+        editor.onPlay = { [weak self] parts in
+            guard let self, let path = self.editor.path else { return }
+            self.hearsOriginal = parts == nil
+            if let parts {
+                guard let first = parts.first else { return }
+                self.player.play(path, from: first.lowerBound / max(self.editor.wave.cuts.duration, 0.001), parts: parts)
+            } else {
+                self.player.play(path)
+            }
+        }
+        editor.onSave = { [weak self] files in self?.save(files) }
+        editor.onReplace = { [weak self] parts in self?.replace(parts) }
+        editor.onDone = { [weak self] in self?.closeEditor() }
+        let wave = editor.wave
+        wave.onSeek = { [weak self] time in
+            if let self, let path = self.editor.path { self.play(path, from: time / max(wave.cuts.duration, 0.001)) }
+        }
+        wave.onSpace = { [weak self] in
+            guard let self else { return }
+            if let part = wave.selection, self.player.state != .playing { self.editor.onPlay([part]) } else { self.togglePlay(nil) }
+        }
+        wave.onReturn = { [weak self] in self?.editor.onPlay(wave.cuts.kept) }
+        wave.onEscape = { [weak self] in
+            guard let self else { return }
+            if self.player.state == .playing { self.player.stop() } else { self.closeEditor() }
+        }
+        wave.onMove = { [weak self] in self?.list.table.keyDown(with: $0) }
+        wave.snap = { [weak self] time in
+            self?.editor.path.map { AudioProbe.zeroCrossing(URL(fileURLWithPath: $0), near: time) } ?? time
+        }
+    }
+
+    @objc func toggleEditor(_ sender: Any?) {
+        if isEditing { return closeEditor() }
+        guard let path = list.openPath ?? player.path else { return }
+        isEditing = true
+        editorHeight.constant = EditorView.height
+        editor.isHidden = false
+        transport.isEditing = true
+        edit(path)
+        window?.makeFirstResponder(editor.wave)
+        window?.layoutIfNeeded()
+        editor.wave.fit()
+        list.revealOpen()
+    }
+
+    private func closeEditor() {
+        guard isEditing else { return }
+        isEditing = false
+        editorHeight.constant = 0
+        editor.isHidden = true
+        editor.close()
+        transport.isEditing = false
+        wanted.withLock { $0 = "" }
+        window?.makeFirstResponder(list.table)
+        showPlayer()
+    }
+
+    /// Opens a sound in the editor, with the cuts it had.
+    private func edit(_ path: String) {
+        guard let sound = library.sounds[path], editor.path != path || editor.wave.cuts.duration == 0 else { return }
+        guard let info = sound.info, info.isReadable else {
+            // Its turn comes first; `onInfo` calls again when it is ready.
+            library.readFirst([path])
+            return editor.show(sound, cuts: Cuts(duration: 0), peaks: [])
+        }
+        let draft = drafts[path].flatMap { $0.modified == sound.modified ? $0.cuts : nil }
+        editor.show(sound, cuts: draft ?? Cuts(duration: info.duration), peaks: library.peaks(path))
+        // The stored waveform is enough to begin. The detailed one means decoding the file again.
+        wanted.withLock { $0 = path }
+        let wanted = wanted, url = sound.url
+        editQueue.async {
+            guard wanted.withLock({ $0 == path }) else { return }
+            let canReplace = CutWriter.canReplace(url), peaks = AudioProbe.finePeaks(url)
+            DispatchQueue.main.async {
+                guard self.editor.path == path else { return }
+                self.editor.canReplace = canReplace
+                if !peaks.isEmpty { self.editor.sharpen(peaks) }
+            }
+        }
+    }
+
+    private func save(_ files: [[Cuts.Part]]) {
+        guard let path = editor.path else { return }
+        write(path) {
+            try CutWriter.saveNew(URL(fileURLWithPath: path), files: files)
+        } then: { made in
+            made.count == 1 ? "Saved \(made[0].lastPathComponent)" : "Saved \(made.count) new sounds"
+        }
+    }
+
+    private func replace(_ parts: [Cuts.Part]) {
+        guard let path = editor.path, let window else { return }
+        editor.isBusy = true
+        editQueue.async {
+            let sets = LiveSetFinder.sets(using: path).found
+            DispatchQueue.main.async {
+                self.editor.isBusy = false
+                guard self.editor.path == path else { return }
+                if sets.isEmpty { return self.reallyReplace(path, parts) }
+                let alert = NSAlert()
+                alert.messageText = "“\(SoundName(fileName: (path as NSString).lastPathComponent).base)” is used in \(sets.count == 1 ? "a Live Set" : "\(sets.count) Live Sets")"
+                alert.informativeText = sets.prefix(6).joined(separator: ", ") + (sets.count > 6 ? " and \(sets.count - 6) more" : "") + ".\n\nTheir clips would play the shorter version and could lose their place. A new sound leaves them as they are."
+                alert.addButton(withTitle: "Save as New")
+                alert.addButton(withTitle: "Cancel")
+                alert.addButton(withTitle: "Replace Anyway")
+                alert.beginSheetModal(for: window) { answer in
+                    if answer == .alertFirstButtonReturn { self.save([parts]) }
+                    if answer == .alertThirdButtonReturn { self.reallyReplace(path, parts) }
+                }
+            }
+        }
+    }
+
+    private func reallyReplace(_ path: String, _ parts: [Cuts.Part]) {
+        write(path) {
+            let url = URL(fileURLWithPath: path)
+            try CutWriter.replace(url, parts: parts)
+            return [url]
+        } then: { _ in "Replaced. The original is in the Trash" }
+    }
+
+    private func write(_ path: String, _ work: @escaping () throws -> [URL], then message: @escaping ([URL]) -> String) {
+        player.stop()
+        editor.isBusy = true
+        editQueue.async {
+            let result = Result(catching: work)
+            DispatchQueue.main.async {
+                self.editor.isBusy = false
+                switch result {
+                case .success(let made):
+                    self.drafts[path] = nil
+                    self.closeEditor()
+                    self.arriving = made.map(\.path)
+                    self.library.take(made)
+                    self.say(message(made))
+                case .failure(let error):
+                    self.editor.showProblem(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    @objc func saveCuts(_ sender: Any?) { if isEditing, editor.canSave { save([editor.wave.cuts.kept]) } }
+    @objc func replaceWithCuts(_ sender: Any?) { if isEditing, editor.canSave, editor.canReplace { replace(editor.wave.cuts.kept) } }
+    /// Reached when no text field wants ⌘Z.
+    @objc func undo(_ sender: Any?) { if isEditing { editor.undo() } }
 
     // MARK: Actions
 
@@ -316,7 +523,7 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         } else if let open = list.openPath, open != player.path {
             play(open)
         } else if let path = player.path {
-            play(path, from: player.progress)
+            if hearsOriginal { player.play(path, from: player.progress) } else { play(path, from: player.progress) }
         }
     }
 
@@ -353,6 +560,12 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         case #selector(showInFinder(_:)): return !list.selectedPaths.isEmpty
         case #selector(togglePlay(_:)): return list.openPath != nil || player.path != nil
         case #selector(stopPlaying(_:)): return player.state != .stopped
+        case #selector(toggleEditor(_:)):
+            item.state = isEditing ? .on : .off
+            return isEditing || list.openPath != nil || player.path != nil
+        case #selector(saveCuts(_:)): return isEditing && editor.canSave
+        case #selector(replaceWithCuts(_:)): return isEditing && editor.canSave && editor.canReplace
+        case #selector(undo(_:)): return isEditing && editor.canUndo
         default: break
         }
         return true
