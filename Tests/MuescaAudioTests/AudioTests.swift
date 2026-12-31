@@ -35,11 +35,17 @@ final class AudioTests: XCTestCase {
         for i in 0..<frames {
             for c in 0..<Int(channels) {
                 seed = seed &* 6364136223846793005 &+ 1442695040888963407
-                buffer.floatChannelData![c][i] = Float(Int32(truncatingIfNeeded: seed >> 40)) / Float(1 << 24) * 0.9
+                buffer.floatChannelData![c][i] = (Float(seed >> 40) / Float(1 << 23) - 1) * 0.9
             }
         }
         try file.write(from: buffer)
         return url
+    }
+
+    /// The description points inside the file object, so it is copied while the file is alive.
+    func description(_ url: URL) throws -> AudioStreamBasicDescription {
+        let file = try AVAudioFile(forReading: url)
+        return withExtendedLifetime(file) { file.fileFormat.streamDescription.pointee }
     }
 
     func samples(_ url: URL) throws -> [[Float]] {
@@ -71,7 +77,7 @@ final class AudioTests: XCTestCase {
             let made = try CutWriter.saveNew(source, files: [half])
             XCTAssertEqual(made.map(\.lastPathComponent), [name.replacingOccurrences(of: ".", with: "-2.")])
             try check(source, made[0])
-            let old = try AVAudioFile(forReading: source).fileFormat.streamDescription.pointee, new = try AVAudioFile(forReading: made[0]).fileFormat.streamDescription.pointee
+            let old = try description(source), new = try description(made[0])
             XCTAssertEqual(new.mBitsPerChannel, old.mBitsPerChannel, name)
             XCTAssertEqual(new.mFormatFlags & kAudioFormatFlagIsFloat, old.mFormatFlags & kAudioFormatFlagIsFloat, name)
         }
@@ -92,7 +98,8 @@ final class AudioTests: XCTestCase {
         XCTAssertThrowsError(try CutWriter.replace(source, parts: half))
         let made = try CutWriter.saveNew(source, files: [half])
         XCTAssertEqual(made.map(\.lastPathComponent), ["song-2+field.wav"])
-        XCTAssertEqual(try AVAudioFile(forReading: made[0]).fileFormat.streamDescription.pointee.mBitsPerChannel, 24)
+        XCTAssertEqual(try description(made[0]).mBitsPerChannel, 24)
+        XCTAssertEqual(try description(made[0]).mFormatID, kAudioFormatLinearPCM)
     }
 
     func testPieces() throws {
