@@ -23,8 +23,11 @@ public final class Store: @unchecked Sendable {
                 path TEXT PRIMARY KEY, size INTEGER NOT NULL, modified REAL NOT NULL,
                 duration REAL, rate REAL, channels INTEGER, peaks BLOB
             ) WITHOUT ROWID;
-            PRAGMA user_version = 1;
             """)
+        var version: Int64 = 0
+        try query("PRAGMA user_version") { version = sqlite3_column_int64($0, 0) }
+        // 2: tags kept inside the file. Added to the table that is there, so no waveform has to be read again.
+        if version < 2 { try transaction { try execute("ALTER TABLE sounds ADD COLUMN tags TEXT; PRAGMA user_version = 2;") } }
     }
 
     deinit { sqlite3_close_v2(db) }
@@ -50,14 +53,14 @@ public final class Store: @unchecked Sendable {
 
     public func sounds() throws -> [Sound] {
         var out: [Sound] = []
-        try query("SELECT path, size, modified, duration, rate, channels FROM sounds") { row in
+        try query("SELECT path, size, modified, duration, rate, channels, tags FROM sounds") { row in
             // Taking file names apart leaves temporary objects behind: without this they pile up until the last row.
             draining {
                 var info: AudioInfo?
                 if sqlite3_column_type(row, 3) != SQLITE_NULL {
                     info = AudioInfo(duration: sqlite3_column_double(row, 3), sampleRate: sqlite3_column_double(row, 4), channels: Int(sqlite3_column_int64(row, 5)))
                 }
-                out.append(Sound(path: text(row, 0), size: sqlite3_column_int64(row, 1), modified: sqlite3_column_double(row, 2), info: info))
+                out.append(Sound(path: text(row, 0), size: sqlite3_column_int64(row, 1), modified: sqlite3_column_double(row, 2), ownTags: sqlite3_column_type(row, 6) == SQLITE_NULL ? nil : OwnTags.split(text(row, 6)), info: info))
             }
         }
         return out
@@ -77,15 +80,29 @@ public final class Store: @unchecked Sendable {
     public func save(_ sounds: [Sound], peaks: [String: [UInt8]] = [:]) throws {
         try transaction {
             for sound in sounds {
-                try query("INSERT OR REPLACE INTO sounds VALUES (?, ?, ?, ?, ?, ?, ?)", bind: { row in
+                try query("INSERT OR REPLACE INTO sounds VALUES (?, ?, ?, ?, ?, ?, ?, ?)", bind: { row in
                     self.bind(row, 1, sound.path)
                     sqlite3_bind_int64(row, 2, sound.size)
                     sqlite3_bind_double(row, 3, sound.modified)
+                    if let tags = sound.ownTags { self.bind(row, 8, tags.joined(separator: ",")) }
                     guard let info = sound.info else { return } // unbound parameters are NULL
                     sqlite3_bind_double(row, 4, info.duration)
                     sqlite3_bind_double(row, 5, info.sampleRate)
                     sqlite3_bind_int64(row, 6, Int64(info.channels))
                     _ = (peaks[sound.path] ?? []).withUnsafeBytes { sqlite3_bind_blob(row, 7, $0.baseAddress, Int32($0.count), Store.transient) }
+                })
+            }
+        }
+    }
+
+    /// Follows files to their new names. Everything known about them comes along.
+    public func move(_ changes: [Retag]) throws {
+        try transaction {
+            for change in changes {
+                try query("UPDATE OR REPLACE sounds SET path = ?, tags = ? WHERE path = ?", bind: { row in
+                    self.bind(row, 1, change.to)
+                    if let tags = change.after { self.bind(row, 2, tags.joined(separator: ",")) }
+                    self.bind(row, 3, change.from)
                 })
             }
         }

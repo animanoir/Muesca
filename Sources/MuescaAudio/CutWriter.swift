@@ -60,8 +60,8 @@ public enum CutWriter {
         return output(for: file, ext: url.pathExtension).isSameFormat
     }
 
-    /// Next to the original, with its tags and the next free number. Returns the new files, in order.
-    public static func saveNew(_ source: URL, files: [[Cuts.Part]]) throws -> [URL] {
+    /// Next to the original, with these tags and the next free number. Returns the new files, in order.
+    public static func saveNew(_ source: URL, files: [[Cuts.Part]], tags: [String]) throws -> [URL] {
         let folder = source.deletingLastPathComponent()
         var taken = Set(try FileManager.default.contentsOfDirectory(atPath: folder.path).map { SoundName(fileName: $0).base })
         var made: [URL] = []
@@ -71,6 +71,7 @@ public enum CutWriter {
                 defer { try? FileManager.default.removeItem(at: temporary.deletingLastPathComponent()) }
                 var name = SoundName(fileName: source.lastPathComponent).nextVersion(taken: taken)
                 name.ext = ext
+                name.tags = tags
                 taken.insert(name.base)
                 let target = folder.appendingPathComponent(name.fileName)
                 try FileManager.default.moveItem(at: temporary, to: target) // fails rather than overwrite
@@ -93,6 +94,7 @@ public enum CutWriter {
         guard canReplace(source) else { throw Failure.cannotReplace }
         let (temporary, _) = try write(parts, of: source)
         defer { try? FileManager.default.removeItem(at: temporary.deletingLastPathComponent()) }
+        try? OwnTags.write(OwnTags.read(source.path), to: temporary.path)
         var trashed: NSURL?
         try FileManager.default.trashItem(at: source, resultingItemURL: &trashed)
         do {
@@ -146,47 +148,5 @@ public enum CutWriter {
             throw error
         }
         return (target, plan.ext)
-    }
-}
-
-/// Which Ableton Live Sets on this Mac use a file. Spotlight knows where the Sets are.
-public enum LiveSetFinder {
-    /// Names of the Sets, and how many were looked at.
-    public static func sets(using path: String) -> (found: [String], checked: Int) {
-        let search = Process(), pipe = Pipe()
-        search.executableURL = URL(fileURLWithPath: "/usr/bin/mdfind")
-        search.arguments = ["-0", "kMDItemFSName == '*.als'"]
-        search.standardOutput = pipe
-        search.standardError = FileHandle.nullDevice
-        guard (try? search.run()) != nil else { return ([], 0) }
-        let list = pipe.fileHandleForReading.readDataToEndOfFile()
-        search.waitUntilExit()
-        // Live keeps old copies of every Set in Backup. They are not the ones anybody opens.
-        let sets = list.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }.filter { !$0.contains("/Backup/") }
-        let lock = NSLock()
-        var found: [String] = []
-        DispatchQueue.concurrentPerform(iterations: sets.count) { i in
-            autoreleasepool {
-                guard let data = FileManager.default.contents(atPath: sets[i]), let xml = unzip(data), LiveSet.uses(path, xml: xml) else { return }
-                lock.withLock { found.append(((sets[i] as NSString).lastPathComponent as NSString).deletingPathExtension) }
-            }
-        }
-        return (found.sorted(), sets.count)
-    }
-
-    /// An `.als` is gzip: a header, raw deflate and 8 bytes of checksum. Foundation only undoes the middle part.
-    static func unzip(_ data: Data) -> Data? {
-        let bytes = [UInt8](data.prefix(1024))
-        guard data.count > 18, bytes[0] == 0x1F, bytes[1] == 0x8B else { return nil }
-        let flags = bytes[3]
-        var start = 10
-        if flags & 4 != 0 { start += 2 + Int(bytes[10]) + Int(bytes[11]) << 8 }
-        for flag in [8, 16] as [UInt8] where flags & flag != 0 { // name and comment, both end in zero
-            guard start < bytes.count, let end = bytes[start...].firstIndex(of: 0) else { return nil }
-            start = end + 1
-        }
-        if flags & 2 != 0 { start += 2 }
-        guard start < data.count - 8 else { return nil }
-        return try? (data.subdata(in: data.startIndex + start..<data.endIndex - 8) as NSData).decompressed(using: .zlib) as Data
     }
 }

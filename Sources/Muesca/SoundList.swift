@@ -6,6 +6,7 @@ final class StripTable: NSTableView {
     var onReturn: () -> Void = {}
     var onEscape: () -> Void = {}
     var onEdit: () -> Void = {}
+    var onTag: () -> Void = {}
     var onCopy: () -> Void = {}
 
     override func keyDown(with event: NSEvent) {
@@ -14,6 +15,7 @@ final class StripTable: NSTableView {
         case 36, 76: onReturn()
         case 53: onEscape()
         case _ where event.charactersIgnoringModifiers == "e" && !event.modifierFlags.contains(.command): onEdit()
+        case _ where event.charactersIgnoringModifiers == "t" && !event.modifierFlags.contains(.command): onTag()
         default: super.keyDown(with: event)
         }
     }
@@ -30,7 +32,11 @@ final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var peaks: (String) -> [UInt8] = { _ in [] }
     /// The user moved to this one sound, or to none or several.
     var onOpen: (String?) -> Void = { _ in }
+    /// Any change in what is selected, one or many.
+    var onSelect: () -> Void = {}
     var onSeek: (Double) -> Void = { _ in }
+    /// Dropped on another application.
+    var onCarry: ([String]) -> Void = { _ in }
     /// These sounds are on screen and their waveform has not been read, most wanted first.
     var onNeed: ([String]) -> Void = { _ in }
 
@@ -43,6 +49,7 @@ final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private let ruler = RulerView()
     private var isUpdating = false
     private var selectedByThisClick = false
+    private var carried: [String] = []
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -127,6 +134,19 @@ final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         return true
     }
 
+    /// The same sounds with other names: rows, selection and waveforms stay.
+    func follow(_ names: [String: String]) {
+        for (i, path) in paths.enumerated() { if let new = names[path] { paths[i] = new } }
+        redrawVisible()
+    }
+
+    /// To the next or previous sound, as the arrow keys do.
+    func step(_ delta: Int) {
+        guard !paths.isEmpty else { return }
+        let from = (delta > 0 ? table.selectedRowIndexes.last : table.selectedRowIndexes.first) ?? -1
+        table.selectRowIndexes([max(0, min(paths.count - 1, from + delta))], byExtendingSelection: false)
+    }
+
     func redraw(_ changed: Set<String>) {
         eachVisible { row, view in if changed.contains(paths[row]) { configure(view, row) } }
     }
@@ -197,6 +217,15 @@ final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         NSURL(fileURLWithPath: paths[row])
     }
 
+    func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint, forRowIndexes rowIndexes: IndexSet) {
+        carried = rowIndexes.map { paths[$0] }
+    }
+
+    func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        if !operation.isEmpty { onCarry(carried) }
+        carried = []
+    }
+
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !isUpdating else { return }
         selectedByThisClick = NSApp.currentEvent?.type == .leftMouseDown
@@ -212,6 +241,7 @@ final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         redrawVisible()
         if let openRow { table.scrollRowToVisible(openRow) }
         if old != openRow { onOpen(openPath) }
+        onSelect()
         askForWaves()
     }
 }
@@ -242,7 +272,7 @@ final class StripView: NSTableCellView {
         self.peaks = peaks
         self.look = look
         needsDisplay = true
-        setAccessibilityLabel(sound.map { ([$0.name.base] + $0.name.tags).joined(separator: ", ") })
+        setAccessibilityLabel(sound.map { ([$0.name.base] + $0.tags).joined(separator: ", ") })
     }
 
     private var openWave: NSRect { NSRect(x: 12, y: 44, width: max(1, bounds.width - 24), height: bounds.height - 54) }
@@ -272,7 +302,7 @@ final class StripView: NSTableCellView {
     private func drawClosed(_ sound: Sound) {
         if look == .marked { Theme.marked.setFill(); bounds.fill() }
         Theme.draw(sound.name.base, in: NSRect(x: 6, y: 0, width: StripView.nameWidth - 16, height: bounds.height), font: Theme.font(14, .medium), color: Theme.ink)
-        Theme.draw(sound.name.tags.joined(separator: ", "), in: NSRect(x: bounds.width - StripView.tagWidth + 12, y: 0, width: StripView.tagWidth - 16, height: bounds.height), font: Theme.font(14), color: Theme.ink)
+        Theme.draw(sound.tags.joined(separator: ", "), in: NSRect(x: bounds.width - StripView.tagWidth + 12, y: 0, width: StripView.tagWidth - 16, height: bounds.height), font: Theme.font(14), color: Theme.ink)
         guard let info = sound.info, info.isReadable else {
             return Theme.draw(sound.info == nil ? "Reading…" : "Can't read this file", in: NSRect(x: StripView.nameWidth, y: 0, width: 240, height: bounds.height), font: Theme.font(14), color: Theme.dim)
         }
@@ -295,9 +325,9 @@ final class StripView: NSTableCellView {
         } else if sound.info != nil {
             facts.append("can't read this file")
         }
-        facts += sound.name.tags
+        facts += sound.tags
         Theme.draw(facts.joined(separator: " · "), in: NSRect(x: 24 + width, y: 8, width: bounds.width - width - 36, height: 28), font: Theme.font(14), color: Theme.dim)
-        NSColor.white.setFill()
+        Theme.paper.setFill()
         openWave.fill()
         guard sound.info != nil else { return Theme.draw("Reading…", in: openWave, font: Theme.font(14), color: Theme.dim, align: .center) }
         Theme.drawWave(peaks, in: openWave, color: Theme.ink)

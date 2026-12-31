@@ -23,23 +23,32 @@ public struct Sound: Equatable, Sendable {
     public let size: Int64
     public let modified: Double
     public let name: SoundName
+    /// Tags kept inside the file instead of in its name. When there are any they count, and those of the name do not.
+    public let ownTags: [String]?
+    public var tags: [String] { ownTags ?? name.tags }
     /// Name, tags and parent folder, without case or accents.
     public let searchKey: String
     public var info: AudioInfo?
 
-    public init(path: String, size: Int64, modified: Double, info: AudioInfo? = nil) {
+    public init(path: String, size: Int64, modified: Double, ownTags: [String]? = nil, info: AudioInfo? = nil) {
         self.path = path
         self.size = size
         self.modified = modified
+        self.ownTags = ownTags
         self.info = info
         let ns = path as NSString
         name = SoundName(fileName: ns.lastPathComponent)
         let parent = (ns.deletingLastPathComponent as NSString).lastPathComponent
-        searchKey = Sound.fold(ns.lastPathComponent + " " + parent)
+        searchKey = Sound.fold(([ns.lastPathComponent, parent] + (ownTags ?? [])).joined(separator: " "))
     }
 
     public init(_ stamp: FileStamp) {
-        self.init(path: stamp.path, size: stamp.size, modified: stamp.modified)
+        self.init(path: stamp.path, size: stamp.size, modified: stamp.modified, ownTags: stamp.ownTags)
+    }
+
+    /// The same audio after changing its tags.
+    public func retagged(_ change: Retag) -> Sound {
+        Sound(path: change.to, size: size, modified: modified, ownTags: change.after, info: info)
     }
 
     public var url: URL { URL(fileURLWithPath: path, isDirectory: false) }

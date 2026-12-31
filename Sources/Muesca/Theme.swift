@@ -1,18 +1,42 @@
 import AppKit
 
-/// Metalheart, with the same values as Ether. Views read these tokens and never name a colour.
+/// Metalheart, in light steel and in dark chrome. Views read these tokens and never name a colour.
+@MainActor
 enum Theme {
-    static let base = color(0xE6EAEA)
-    static let panel = color(0xF7F9F9, 0.88)
-    static let field = color(0xF7F9F9)
-    static let strip = color(0xF7F9F9, 0.75)
-    static let line = color(0xB4BCBE)
-    static let ink = color(0x1F2629)
-    static let dim = color(0x4D585C)
-    static let onInk = color(0xF3F5F5)
-    static let accent = color(0xC2410C)
-    static let marked = color(0xF3D5C6)
-    static let gone = color(0xD9DFE0)
+    enum Look: Int, CaseIterable { case light, dark, system }
+
+    static var look: Look {
+        get { Look(rawValue: UserDefaults.standard.integer(forKey: "theme")) ?? .light }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "theme"); apply() }
+    }
+
+    static func apply() {
+        NSApp.appearance = switch look {
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        case .system: nil
+        }
+    }
+
+    static var isDark: Bool { looksDark(NSApp.effectiveAppearance) }
+    private nonisolated static func looksDark(_ appearance: NSAppearance) -> Bool { appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
+
+    static let base = color(0xE6EAEA, 0x14181A)
+    static let panel = color(0xF7F9F9, 0x1B2023, 0.88)
+    static let field = color(0xF7F9F9, 0x20262A)
+    static let strip = color(0xF7F9F9, 0x2A3236, 0.75)
+    /// Behind a waveform, and where text is typed.
+    static let paper = color(0xFFFFFF, 0x0F1315)
+    static let line = color(0xB4BCBE, 0x46535A)
+    static let ink = color(0x1F2629, 0xE4EAEB)
+    static let dim = color(0x4D585C, 0x9AA7AB)
+    static let onInk = color(0xF3F5F5, 0x14181A)
+    static let accent = color(0xC2410C, 0xF0703A)
+    static let marked = color(0xF3D5C6, 0x4A2C1E)
+    static let gone = color(0xD9DFE0, 0x2B3337)
+    /// Waveforms that have not sounded yet, and the ones that were cut out.
+    static let rest = color(0x1F2629, 0xE4EAEB, 0.35)
+    static let faded = color(0x4D585C, 0x9AA7AB, 0.45)
 
     enum Weight: String { case regular = "Regular", medium = "Medium", semibold = "SemiBold" }
 
@@ -65,8 +89,13 @@ enum Theme {
         context.fill(rects)
     }
 
-    private static func color(_ hex: Int, _ alpha: CGFloat = 1) -> NSColor {
-        NSColor(srgbRed: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: alpha)
+    /// A colour for each look. AppKit asks for the right one whenever something is drawn.
+    private static func color(_ light: Int, _ dark: Int, _ alpha: CGFloat = 1) -> NSColor {
+        func solid(_ hex: Int) -> NSColor {
+            NSColor(srgbRed: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: alpha)
+        }
+        let day = solid(light), night = solid(dark)
+        return NSColor(name: nil) { looksDark($0) ? night : day }
     }
 }
 

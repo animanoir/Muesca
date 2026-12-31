@@ -12,6 +12,8 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     var onAdd: () -> Void = {}
     var onRemove: (String) -> Void = { _ in }
     var onRescan: (String) -> Void = { _ in }
+    var onRenameTag: (String) -> Void = { _ in }
+    var onRemoveTag: (String) -> Void = { _ in }
 
     private var rows: [Row] = []
     private var picked = Source.all
@@ -70,18 +72,31 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     }
 
     @objc private func clicked() {
-        if rows.indices.contains(table.clickedRow), rows[table.clickedRow] == .add { onAdd() }
+        guard rows.indices.contains(table.clickedRow) else { return }
+        if rows[table.clickedRow] == .add { onAdd() }
+        // Clicking again on the one already picked refreshes it: sounds tagged meanwhile may no longer belong there.
+        if let source = source(rows[table.clickedRow]), source == picked { onPick(source) }
     }
 
     // MARK: Menu
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        guard rows.indices.contains(table.clickedRow), case .folder(let path)? = source(rows[table.clickedRow]) else { return }
-        for (title, action) in [("Show in Finder", #selector(reveal(_:))), ("Scan Again", #selector(rescan(_:))), ("Remove from Muesca", #selector(removeFolder(_:)))] {
+        guard rows.indices.contains(table.clickedRow) else { return }
+        let entries: [(String, Selector)], value: String
+        switch source(rows[table.clickedRow]) {
+        case .folder(let path):
+            entries = [("Show in Finder", #selector(reveal(_:))), ("Scan Again", #selector(rescan(_:))), ("Remove from Muesca", #selector(removeFolder(_:)))]
+            value = path
+        case .tag(let tag):
+            entries = [("Rename Tag…", #selector(renameTag(_:))), ("Remove Tag from All Sounds…", #selector(removeTag(_:)))]
+            value = tag
+        default: return
+        }
+        for (title, action) in entries {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = self
-            item.representedObject = path
+            item.representedObject = value
             menu.addItem(item)
         }
     }
@@ -92,6 +107,8 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
 
     @objc private func rescan(_ item: NSMenuItem) { if let path = item.representedObject as? String { onRescan(path) } }
     @objc private func removeFolder(_ item: NSMenuItem) { if let path = item.representedObject as? String { onRemove(path) } }
+    @objc private func renameTag(_ item: NSMenuItem) { if let tag = item.representedObject as? String { onRenameTag(tag) } }
+    @objc private func removeTag(_ item: NSMenuItem) { if let tag = item.representedObject as? String { onRemoveTag(tag) } }
 
     // MARK: Table
 

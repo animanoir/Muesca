@@ -95,7 +95,7 @@ final class TransportBar: NSView {
     func show(_ sound: Sound?, peaks: [UInt8], place location: String, isPlaying: Bool, canStop: Bool, problem: String?) {
         name.stringValue = sound?.name.base ?? "Pick a sound to hear it"
         name.toolTip = sound?.path
-        let list = sound?.name.tags ?? []
+        let list = sound?.tags ?? []
         tags.stringValue = problem ?? (sound == nil ? "" : list.isEmpty ? "untagged" : list.joined(separator: ", "))
         tags.textColor = problem != nil || !list.isEmpty ? Theme.accent : Theme.dim
         tags.isHidden = tags.stringValue.isEmpty
@@ -167,7 +167,7 @@ final class ScrubBar: NSView {
     }
     var fraction = 0.0 { didSet { if !isDragging, fraction != oldValue { place(fraction) } } }
 
-    private let rest = WaveView(Theme.ink.withAlphaComponent(0.35))
+    private let rest = WaveView(Theme.rest)
     private let done = WaveView(Theme.ink)
     private let played = NSView()
     private let head = FillView(Theme.accent)
@@ -194,7 +194,7 @@ final class ScrubBar: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.white.setFill()
+        Theme.paper.setFill()
         bounds.fill()
         Theme.line.setFill()
         bounds.frame()

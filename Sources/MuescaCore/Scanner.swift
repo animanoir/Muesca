@@ -4,6 +4,8 @@ public struct FileStamp: Equatable, Sendable {
     public let path: String
     public let size: Int64
     public let modified: Double
+    /// Only filled in for new and changed files: reading it takes one more trip to the disk.
+    public var ownTags: [String]?
 
     public init(path: String, size: Int64, modified: Double) {
         self.path = path
@@ -84,7 +86,11 @@ public enum Scanner {
             #endif
             parent = (parent as NSString).deletingLastPathComponent
         }
-        if let found = scan(directory) { return changes(known: known, root: directory, found: found) }
+        if let found = scan(directory) {
+            var out = changes(known: known, root: directory, found: found)
+            for i in out.changed.indices { out.changed[i].ownTags = OwnTags.read(out.changed[i].path) }
+            return out
+        }
         if directory == root { return nil }
         // Gone is not the same as not allowed to look.
         return FileManager.default.fileExists(atPath: directory) ? Changes() : changes(known: known, root: directory, found: ScanResult())
@@ -92,7 +98,10 @@ public enum Scanner {
 
     /// One file, described exactly as a scan would.
     public static func stamp(_ url: URL) -> FileStamp? {
-        (try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])).map { FileStamp(url, $0) }
+        guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]) else { return nil }
+        var stamp = FileStamp(url, values)
+        stamp.ownTags = OwnTags.read(stamp.path)
+        return stamp
     }
 
     /// Compares a scan of `root` with what the library knows. Pure, so every case is testable.

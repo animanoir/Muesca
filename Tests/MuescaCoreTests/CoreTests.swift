@@ -1,3 +1,4 @@
+import SQLite3
 import XCTest
 @testable import MuescaCore
 
@@ -29,13 +30,13 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(SoundName(fileName: "balero_seco+mechanical+dry.wav"), SoundName(base: "balero_seco", tags: ["mechanical", "dry"], ext: "wav"))
         XCTAssertEqual(SoundName(fileName: "C+E chord.wav").tags, [])
         XCTAssertEqual(SoundName(fileName: "+field.wav").base, "+field")
-        XCTAssertEqual(SoundName(fileName: "a++b.wav").tags, [])
+        XCTAssertEqual(SoundName(fileName: "a++b.wav"), SoundName(base: "a+", tags: ["b"], ext: "wav"))
         XCTAssertEqual(SoundName(fileName: "take 1.2.aif").base, "take 1.2")
         // leftovers of a name, seen in real sample packs
         XCTAssertEqual(SoundName(fileName: "snare+2.wav"), SoundName(base: "snare+2", tags: [], ext: "wav"))
-        XCTAssertEqual(SoundName(fileName: "kick+-+a.wav").tags, [])
+        XCTAssertEqual(SoundName(fileName: "kick+-.wav").tags, [])
         XCTAssertEqual(SoundName(fileName: "kick+808.wav").tags, ["808"])
-        for name in ["x+a+b.wav", "C+E chord.wav", "sin_ext", "a++b.wav"] { XCTAssertEqual(SoundName(fileName: name).fileName, name) }
+        for name in ["snare+2+metal.wav", "+field+x.wav", "++.wav", "x+a+b.wav", "C+E chord.wav", "sin_ext", "a++b.wav"] { XCTAssertEqual(SoundName(fileName: name).fileName, name) }
     }
 
     func testTagInput() {
@@ -105,16 +106,98 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(Cuts.position(after: 99, in: cuts.kept), 10)
     }
 
-    func testLiveSets() {
-        func set(_ body: String) -> Data { Data("<Ableton><SampleRef><FileRef>\(body)</FileRef></SampleRef></Ableton>".utf8) }
-        let new = set("<RelativePath Value=\"../kick.wav\" /><Path Value=\"/m/R&amp;B/kick.wav\" />")
-        XCTAssertTrue(LiveSet.uses("/m/R&B/kick.wav", xml: new))
-        XCTAssertFalse(LiveSet.uses("/other/kick.wav", xml: new), "same name, another file")
-        let old = set("<Name Value=\"kick.wav\" />")
-        XCTAssertTrue(LiveSet.uses("/anywhere/kick.wav", xml: old))
-        XCTAssertFalse(LiveSet.uses("/anywhere/bigkick.wav", xml: old))
-        let accent = "/m/lámina.wav"
-        XCTAssertTrue(LiveSet.uses(accent.decomposedStringWithCanonicalMapping, xml: set("<Path Value=\"\(accent.precomposedStringWithCanonicalMapping)\" />")))
+    // MARK: Tags
+
+    func testAnyNameTakesTagsAndGivesThemBack() {
+        for original in ["kick.wav", "snare+2.wav", "C+E chord.wav", "+field.wav", "a++.wav", "take 1.2.aif", "x+-.wav", "kick+808.wav"] {
+            var name = SoundName(fileName: original)
+            let old = name.tags
+            name.tags = old + ["metal", "dry"]
+            var again = SoundName(fileName: name.fileName)
+            XCTAssertEqual(again, name, original)
+            again.tags = old
+            XCTAssertEqual(again.fileName, original)
+        }
+    }
+
+    func testRetagRenames() throws {
+        let path = try file("kick+metal.wav", age: 500); try file("kick+metal.wav.asd")
+        let before = Scanner.stamp(URL(fileURLWithPath: path))!
+        let change = try Retag.apply(["dry", "wood"], to: path, keepsName: false)
+        XCTAssertEqual(change, Retag(from: path, to: dir.path + "/kick+dry+wood.wav", before: nil, after: nil))
+        let names = { try FileManager.default.contentsOfDirectory(atPath: self.dir.path).sorted() }
+        XCTAssertEqual(try names(), ["kick+dry+wood.wav", "kick+dry+wood.wav.asd"])
+        XCTAssertEqual(Scanner.stamp(URL(fileURLWithPath: change.to))!.modified, before.modified, "still the same audio for the library")
+        XCTAssertEqual(try change.undone(), Retag(from: change.to, to: path, before: nil, after: nil))
+        XCTAssertEqual(try names(), ["kick+metal.wav", "kick+metal.wav.asd"])
+        XCTAssertEqual(try Retag.apply(["metal"], to: path, keepsName: false).to, path, "nothing to do")
+        XCTAssertEqual(try Retag.apply([], to: path, keepsName: false).to, dir.path + "/kick.wav")
+    }
+
+    func testRetagNeverOverwrites() throws {
+        let a = try file("kick.wav", bytes: 4), b = try file("kick+metal.wav", bytes: 9)
+        XCTAssertThrowsError(try Retag.apply(["metal"], to: a, keepsName: false)) { XCTAssertEqual($0 as? Retag.Failure, .taken("kick+metal.wav")) }
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: b)).count, 9)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: a))
+        XCTAssertThrowsError(try Retag.apply((0..<60).map { "tag\($0)" }, to: a, keepsName: false)) { XCTAssertEqual($0 as? Retag.Failure, .tooLong) }
+        XCTAssertThrowsError(try Retag.apply(["x"], to: dir.path + "/none.wav", keepsName: false))
+    }
+
+    func testTagsInsideTheFile() throws {
+        let path = try file("kick+metal.wav")
+        guard (try? OwnTags.write(["probe"], to: path)) != nil else { throw XCTSkip("this disk has no extended attributes") }
+        try OwnTags.write(nil, to: path)
+        let change = try Retag.apply(["dry"], to: path, keepsName: true)
+        XCTAssertEqual(change, Retag(from: path, to: path, before: nil, after: ["dry"]))
+        XCTAssertEqual(Scanner.update(known: [:], directory: dir.path, root: dir.path)!.changed.map(\.ownTags), [["dry"]])
+        let sound = Sound(Scanner.stamp(URL(fileURLWithPath: path))!)
+        XCTAssertEqual(sound.tags, ["dry"], "the name still says metal, but it cannot be changed")
+        XCTAssertTrue(Query(source: .tag("dry"), text: "dry").matches(sound))
+        // no tags at all is not the same as the ones in the name
+        XCTAssertEqual(Sound(Scanner.stamp(URL(fileURLWithPath: try Retag.apply([], to: path, keepsName: true).to))!).tags, [])
+        // renaming after all: everything goes to the name
+        let renamed = try Retag.apply(["dry", "wood"], to: path, keepsName: false)
+        XCTAssertNil(OwnTags.read(renamed.to))
+        XCTAssertEqual(try renamed.undone().after, [])
+        XCTAssertEqual(OwnTags.read(path), [])
+    }
+
+    func testTaggingManyAtOnce() {
+        let a = TagEdit.Item(path: "/a", tags: ["metal", "dry"]), b = TagEdit.Item(path: "/b", tags: ["field", "dry", "metal"]), c = TagEdit.Item(path: "/c", tags: ["dry"])
+        let two = TagEdit([a, b])
+        XCTAssertEqual(two.shared, ["metal", "dry"])
+        XCTAssertEqual(two.result(["dry", "metal"]), [], "another order is not a change when there are many")
+        XCTAssertEqual(two.result(["dry", "field"]), [.init(path: "/a", tags: ["dry", "field"]), .init(path: "/b", tags: ["field", "dry"])])
+        XCTAssertEqual(TagEdit([a, b, c]).result(["dry", "x"]).map(\.tags), [["metal", "dry", "x"], ["field", "dry", "metal", "x"], ["dry", "x"]])
+        XCTAssertEqual(TagEdit([a]).result(["dry", "metal"]).map(\.tags), [["dry", "metal"]])
+        XCTAssertEqual(TagEdit([]).result(["dry"]), [])
+        XCTAssertEqual(TagEdit([a, .init(path: "/d", tags: [])]).shared, [])
+
+        XCTAssertEqual(["metal, Dr", "metal, ", "dr", "metal,muy se", ""].map(TagEdit.partial), ["dr", "", "dr", "muy-se", ""])
+        XCTAssertEqual(TagEdit.withoutPartial("metal, dr"), "metal,")
+        XCTAssertEqual(TagEdit.suggestions("dr", from: ["laundry", "dry", "metal", "drones"]), ["dry", "drones", "laundry"])
+    }
+
+    func testStickySounds() {
+        let sounds = ["/m/a.wav", "/m/b+x.wav", "/m/c+x.wav"].map { Sound(path: $0, size: 0, modified: 0) }
+        XCTAssertEqual(Query(source: .untagged).filter(sounds, also: ["/m/b+x.wav"]), ["/m/a.wav", "/m/b+x.wav"])
+    }
+
+    func testMentions() {
+        func set(_ body: String) -> Mentions { Mentions.live(Data("<Ableton><SampleRef><FileRef>\(body)</FileRef></SampleRef></Ableton>".utf8)) }
+        let new = set("<RelativePath Value=\"../kick.wav\" /><Path Value=\"/m/R&amp;B/lámina.wav\" /><Path Value=\"/Library/x.vst3\" /><Name Value=\"kick.wav\" />")
+        XCTAssertEqual(new.paths, ["/m/R&B/lámina.wav"])
+        XCTAssertEqual(new.names, [])
+        XCTAssertEqual(set("<Name Value=\"kick.wav\" /><Name Value=\"Track 1\" />").names, ["kick.wav"])
+        XCTAssertEqual(set("<Path Value=\"unfinished"), Mentions())
+
+        let patch = Mentions.max(Data("""
+            { "boxes" : [ { "text" : "buffer~ a kick.wav 1000" }, { "text" : "prepend \\"my snare.aif\\", bang" }, { "text" : "comment 3.5 wav" },
+              { "filename" : "long name here.wav" }, { "absolutepath" : "Macintosh HD:/Users/o/Music/hat 1.wav" }, { "clip" : "/Users/o/b.flac" }, { "p" : "samples/tom.wav" } ] }
+            """.utf8))
+        XCTAssertEqual(patch.paths, ["/Users/o/Music/hat 1.wav", "/Users/o/b.flac"])
+        XCTAssertTrue(patch.names.isSuperset(of: ["kick.wav", "my snare.aif", "long name here.wav", "tom.wav"]))
+        XCTAssertFalse(patch.names.contains("wav"))
     }
 
     // MARK: Folders
@@ -246,6 +329,39 @@ final class CoreTests: XCTestCase {
         try store.save([c], peaks: [c.path: [1, 2, 3]])
         XCTAssertEqual(try reader.peaks(c.path), [1, 2, 3])
         XCTAssertThrowsError(try reader.save([b]))
+    }
+
+    func testMovingInTheStore() throws {
+        let store = try Store(url: dir.appendingPathComponent("library.sqlite"))
+        let old = Sound(path: "/m/kick.wav", size: 1, modified: 2, info: AudioInfo(duration: 1, sampleRate: 48000, channels: 1))
+        try store.save([old], peaks: [old.path: [7, 8]])
+        let change = Retag(from: old.path, to: "/m/kick+metal.wav", before: nil, after: nil)
+        try store.move([change])
+        XCTAssertEqual(try store.sounds(), [old.retagged(change)])
+        XCTAssertEqual(try store.peaks("/m/kick+metal.wav"), [7, 8])
+        try store.move([Retag(from: change.to, to: change.to, before: nil, after: ["a", "b"])])
+        XCTAssertEqual(try store.sounds()[0].tags, ["a", "b"])
+        try store.move([Retag(from: change.to, to: change.to, before: nil, after: [])])
+        XCTAssertEqual(try store.sounds()[0].ownTags, [])
+    }
+
+    /// The library of the version before tags could be written.
+    func testOldLibraryKeepsItsWaveforms() throws {
+        let url = dir.appendingPathComponent("library.sqlite")
+        var db: OpaquePointer?
+        sqlite3_open(url.path, &db)
+        sqlite3_exec(db, """
+            CREATE TABLE folders (path TEXT PRIMARY KEY, position INTEGER NOT NULL);
+            CREATE TABLE sounds (path TEXT PRIMARY KEY, size INTEGER NOT NULL, modified REAL NOT NULL, duration REAL, rate REAL, channels INTEGER, peaks BLOB) WITHOUT ROWID;
+            INSERT INTO folders VALUES ('/m', 0); INSERT INTO sounds VALUES ('/m/a+x.wav', 3, 4.5, 2, 48000, 2, x'0102'); PRAGMA user_version = 1;
+            """, nil, nil, nil)
+        sqlite3_close(db)
+        for _ in 0..<2 { // the second time there is nothing to convert
+            let store = try Store(url: url)
+            XCTAssertEqual(try store.folders(), ["/m"])
+            XCTAssertEqual(try store.sounds(), [Sound(path: "/m/a+x.wav", size: 3, modified: 4.5, info: AudioInfo(duration: 2, sampleRate: 48000, channels: 2))])
+            XCTAssertEqual(try store.peaks("/m/a+x.wav"), [1, 2])
+        }
     }
 
     // MARK: Peaks

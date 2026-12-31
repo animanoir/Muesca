@@ -31,6 +31,9 @@ final class Player {
         }
     }
 
+    /// The file has a new name. What is sounding goes on: it is already open.
+    func moved(to new: String) { path = new }
+
     /// Shows the sound without playing it.
     func cue(_ path: String) {
         deck.stop()

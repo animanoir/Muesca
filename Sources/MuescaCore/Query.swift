@@ -26,9 +26,9 @@ public struct Query: Equatable, Sendable {
     public func matches(_ sound: Sound) -> Bool {
         switch source {
         case .all: break
-        case .untagged: if !sound.name.tags.isEmpty { return false }
+        case .untagged: if !sound.tags.isEmpty { return false }
         case .folder(let path): if !Folders.contains(path, sound.path) { return false }
-        case .tag(let tag): if !sound.name.tags.contains(tag) { return false }
+        case .tag(let tag): if !sound.tags.contains(tag) { return false }
         }
         if include.isEmpty && exclude.isEmpty { return true }
         // Bytes instead of `String.contains`: this runs for every sound on every key press.
@@ -40,10 +40,10 @@ public struct Query: Equatable, Sendable {
         }
     }
 
-    /// The paths that match, in the order they come.
-    public func filter(_ sounds: [Sound]) -> [String] {
+    /// The paths that match, in the order they come. `also` are kept in any case.
+    public func filter(_ sounds: [Sound], also: Set<String> = []) -> [String] {
         var out: [String] = []
-        for sound in sounds where matches(sound) { out.append(sound.path) }
+        for sound in sounds where matches(sound) || !also.isEmpty && also.contains(sound.path) { out.append(sound.path) }
         return out
     }
 }
@@ -63,8 +63,8 @@ public struct Snapshot: Sendable {
         var counts: [String: Int] = [:]
         for root in roots { folders[root] = 0 }
         for sound in all {
-            if sound.name.tags.isEmpty { untagged += 1 }
-            for tag in sound.name.tags { counts[tag, default: 0] += 1 }
+            if sound.tags.isEmpty { untagged += 1 }
+            for tag in sound.tags.count > 1 ? Array(Set(sound.tags)) : sound.tags { counts[tag, default: 0] += 1 }
             for root in roots where Folders.contains(root, sound.path) { folders[root]! += 1 }
         }
         tags = counts.map { (name: $0.key, count: $0.value) }.sorted { ($1.count, $0.name) < ($0.count, $1.name) }

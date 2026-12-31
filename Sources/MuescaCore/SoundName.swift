@@ -19,14 +19,13 @@ public struct SoundName: Equatable, Sendable {
         ext = ns.pathExtension
         let stem = ns.deletingPathExtension
         let parts = stem.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
+        // The tags are the last pieces that can be tags; whatever comes before is the name, even with a "+" in it.
         // Strict on purpose: "C+E chord.wav" is a name, not a sound tagged "E chord".
-        if parts.count > 1, !parts[0].isEmpty, parts.dropFirst().allSatisfy(SoundName.isTag) {
-            base = parts[0]
-            tags = Array(parts.dropFirst())
-        } else {
-            base = stem
-            tags = []
-        }
+        var first = parts.count
+        while first > 1, SoundName.isTag(parts[first - 1]) { first -= 1 }
+        if parts[..<first].allSatisfy(\.isEmpty) { first = min(parts.count, first + 1) } // "+field.wav" needs a name too
+        base = parts[..<first].joined(separator: "+")
+        tags = Array(parts[first...])
     }
 
     /// The name for a new version: "x" gives "x-2", and "x-2" gives "x-3". `taken` are the bases already in the folder.

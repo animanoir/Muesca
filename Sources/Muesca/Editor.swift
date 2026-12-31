@@ -132,6 +132,7 @@ final class EditorView: NSView {
     }
 
     func close() { path = nil }
+    func moved(to new: String) { path = new }
 
     func showProblem(_ text: String) {
         note.stringValue = text
@@ -390,7 +391,7 @@ final class CutWave: NSView {
     // MARK: Drawing
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.white.setFill()
+        Theme.paper.setFill()
         bounds.fill()
         var removed = cuts.removed
         if case .removed(let i, _)? = drag?.target, let preview = drag?.preview { removed[i] = preview }
@@ -431,7 +432,7 @@ final class CutWave: NSView {
             while next < removed.count, removed[next].upperBound < time { next += 1 }
             if next < removed.count, removed[next].contains(time) { gone.append(bar) } else { kept.append(bar) }
         }
-        context.setFillColor(Theme.dim.withAlphaComponent(0.45).cgColor)
+        context.setFillColor(Theme.faded.cgColor)
         context.fill(gone)
         context.setFillColor(Theme.ink.cgColor)
         context.fill(kept)

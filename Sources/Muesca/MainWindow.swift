@@ -6,6 +6,7 @@ import os
 /// Accepts folders dropped anywhere on the window.
 final class DropView: NSView {
     var onFolders: ([URL]) -> Void = { _ in }
+    var onLook: () -> Void = {}
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -13,6 +14,8 @@ final class DropView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); onLook() }
 
     private func folders(_ info: NSDraggingInfo) -> [URL] {
         let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
@@ -38,6 +41,8 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
     private let status = NSTextField(labelWithString: "")
     private let empty = NSStackView()
     private var floatButton: SlabButton!
+    private var lookButton: SlabButton!
+    private let picture = NSView()
     private var source = Source.all
     private var order = Order(rawValue: UserDefaults.standard.integer(forKey: "order")) ?? .newest
     private var playOnSelect = UserDefaults.standard.object(forKey: "playOnSelect") as? Bool ?? true
@@ -66,12 +71,27 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
     private var arriving: [String] = []
     private var notice: String?
 
-    init(library: Library) {
+    private let tagBar = TagBar()
+    private var tagHeight: NSLayoutConstraint!
+    private let usage: UsageIndex
+    private let tagger: Tagger
+    /// Tags on their way to the disk.
+    private var pending: [String: [String]] = [:]
+    private var canUndoTags = false
+    /// Sounds just tagged stay in the list, even if they no longer match, until the user looks for something else.
+    private var sticky: Set<String> = []
+    /// Dropped on another application, and when.
+    private var carried: [String: Date] = [:]
+    private let peekQueue = DispatchQueue(label: "muesca.peek", qos: .userInitiated)
+    private let peeking = OSAllocatedUnfairLock(initialState: 0)
+
+    init(library: Library, usage: UsageIndex) {
         self.library = library
+        self.usage = usage
+        tagger = Tagger(usage: usage)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1360, height: 860), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Muesca"
-        window.minSize = NSSize(width: 820, height: 480)
-        window.appearance = NSAppearance(named: .aqua) // the theme is light by design
+        window.minSize = NSSize(width: 820, height: 580)
         window.backgroundColor = Theme.base
         window.collectionBehavior = [.fullScreenPrimary]
         super.init(window: window)
@@ -90,11 +110,10 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         root.onFolders = { [weak self] in self?.add($0) }
         window.contentView = root
 
-        let picture = NSView()
         picture.wantsLayer = true
         picture.layer?.contentsGravity = .resizeAspectFill
         picture.layer?.masksToBounds = true
-        picture.layer?.contents = Bundle.main.image(forResource: "metal")
+        root.onLook = { [weak self] in self?.lookChanged() }
 
         let header = FillView(Theme.panel)
         let rule = FillView(Theme.line)
@@ -111,6 +130,9 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         floatButton = SlabButton("Float over Live", target: self, action: #selector(toggleFloat(_:)))
         floatButton.isToggle = true
+        lookButton = SlabButton("Light or dark", target: self, action: #selector(toggleLook(_:)))
+        lookButton.symbol = "circle.lefthalf.filled"
+        lookButton.toolTip = "Light or dark"
 
         let title = NSTextField(labelWithString: "Add the folders where you keep your sounds")
         title.font = Theme.font(20, .semibold)
@@ -122,16 +144,17 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         empty.spacing = 12
         [title, detail, SlabButton("Add folder", target: self, action: #selector(addFolder(_:)))].forEach(empty.addArrangedSubview)
 
-        for view in [picture, header, rule, sidebar, list, editor, transport, empty] as [NSView] {
+        for view in [picture, header, rule, sidebar, list, editor, tagBar, transport, empty] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
         }
-        for view in [findLabel, search, status, floatButton] as [NSView] {
+        for view in [findLabel, search, status, lookButton, floatButton] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             header.addSubview(view)
         }
         editorHeight = editor.heightAnchor.constraint(equalToConstant: 0)
         editor.isHidden = true
+        tagHeight = tagBar.heightAnchor.constraint(equalToConstant: TagBar.height)
         NSLayoutConstraint.activate([
             picture.topAnchor.constraint(equalTo: root.topAnchor), picture.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             picture.leadingAnchor.constraint(equalTo: root.leadingAnchor), picture.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -143,7 +166,9 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
             sidebar.leadingAnchor.constraint(equalTo: root.leadingAnchor), sidebar.widthAnchor.constraint(equalToConstant: 210),
             list.topAnchor.constraint(equalTo: rule.bottomAnchor), list.bottomAnchor.constraint(equalTo: editor.topAnchor),
             editor.leadingAnchor.constraint(equalTo: list.leadingAnchor), editor.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            editor.bottomAnchor.constraint(equalTo: transport.topAnchor), editorHeight,
+            editor.bottomAnchor.constraint(equalTo: tagBar.topAnchor), editorHeight,
+            tagBar.leadingAnchor.constraint(equalTo: list.leadingAnchor), tagBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            tagBar.bottomAnchor.constraint(equalTo: transport.topAnchor), tagHeight,
             list.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor), list.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             transport.leadingAnchor.constraint(equalTo: root.leadingAnchor), transport.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             transport.bottomAnchor.constraint(equalTo: root.bottomAnchor), transport.heightAnchor.constraint(equalToConstant: 86),
@@ -152,7 +177,8 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
             search.leadingAnchor.constraint(equalTo: findLabel.trailingAnchor, constant: 12), search.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             search.widthAnchor.constraint(equalToConstant: 280),
             status.leadingAnchor.constraint(equalTo: search.trailingAnchor, constant: 16), status.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            status.trailingAnchor.constraint(lessThanOrEqualTo: floatButton.leadingAnchor, constant: -16),
+            status.trailingAnchor.constraint(lessThanOrEqualTo: lookButton.leadingAnchor, constant: -16),
+            lookButton.trailingAnchor.constraint(equalTo: floatButton.leadingAnchor, constant: -8), lookButton.centerYAnchor.constraint(equalTo: header.centerYAnchor), lookButton.widthAnchor.constraint(equalToConstant: 34),
             floatButton.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -16), floatButton.centerYAnchor.constraint(equalTo: header.centerYAnchor),
         ])
     }
@@ -168,10 +194,12 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
             // New durations only move rows when that is the order on screen, and then not many times per second.
             if self.order == .duration, self.library.reading == 0 || self.lastPrepared.timeIntervalSinceNow < -2 { self.prepare() }
         }
-        sidebar.onPick = { [weak self] in self?.source = $0; self?.filter() }
+        sidebar.onPick = { [weak self] in self?.source = $0; self?.sticky = []; self?.filter() }
         sidebar.onAdd = { [weak self] in self?.addFolder(nil) }
         sidebar.onRemove = { [weak self] in self?.library.remove($0) }
         sidebar.onRescan = { [weak self] in self?.library.refresh($0) }
+        sidebar.onRenameTag = { [weak self] in self?.renameTag($0) }
+        sidebar.onRemoveTag = { [weak self] in self?.removeTag($0) }
         list.sound = { [weak self] in self?.library.sounds[$0] }
         list.peaks = { [weak self] in self?.library.peaks($0) ?? [] }
         list.onNeed = { [weak self] in self?.library.readFirst($0) }
@@ -182,6 +210,9 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
             if self.isEditing { self.edit(path) }
             if self.playOnSelect { self.play(path) } else { self.player.cue(path) }
         }
+        list.onSelect = { [weak self] in self?.showTags() }
+        list.onCarry = { [weak self] in for path in $0 { self?.carried[path] = Date() } }
+        list.table.onTag = { [weak self] in self?.editTags(nil) }
         list.table.onEdit = { [weak self] in self?.toggleEditor(nil) }
         list.onSeek = { [weak self] in if let self, let path = self.list.openPath { self.play(path, from: $0) } }
         list.table.onReturn = { [weak self] in if let self, let path = self.list.openPath { self.play(path) } }
@@ -197,12 +228,19 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         }
         transport.onVolume = { [weak self] in self?.setVolume($0) }
         transport.onEdit = { [weak self] in self?.toggleEditor(nil) }
+        tagBar.onSave = { [weak self] in self?.tag($0, renamesUsed: $1) }
+        tagBar.onStep = { [weak self] in self?.list.step($0) }
+        tagBar.onDone = { [weak self] in if let self { self.window?.makeFirstResponder(self.list.table) } }
         connectEditor()
         player.onChange = { [weak self] in self?.playerChanged() }
         setVolume(UserDefaults.standard.object(forKey: "volume") as? Double ?? 0.8)
         showPlayer()
         showStatus()
+        showTags()
+        lookChanged()
         empty.isHidden = !library.folders.isEmpty
+        // Opening every Live Set and patch for the first time takes a while: have it done before the first tag.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.usage.prepare() }
     }
 
     // MARK: Showing the library
@@ -219,6 +257,7 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
                 self.snapshot = snapshot
                 self.isPreparing = false
                 self.showSidebar()
+                self.tagBar.show(tags: snapshot.tags)
                 self.filter()
                 if self.prepareAgain { self.prepareAgain = false; self.prepare() }
             }
@@ -245,12 +284,13 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
     }
 
     private func filter() {
-        list.show(Query(source: source, text: search.stringValue).filter(snapshot.sounds))
+        list.show(Query(source: source, text: search.stringValue).filter(snapshot.sounds, also: sticky))
         if let first = arriving.first, list.select(arriving) {
             arriving = []
             player.cue(first)
         }
         showStatus()
+        showTags()
     }
 
     private func showStatus() {
@@ -259,6 +299,7 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         if library.reading > 0 { text += ", \(library.reading.formatted()) waveforms to read" }
         status.stringValue = notice ?? text
         status.textColor = notice == nil ? Theme.dim : Theme.ink
+        status.toolTip = status.stringValue
     }
 
     private func say(_ text: String) {
@@ -382,7 +423,10 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         if isEditing { return closeEditor() }
         guard let path = list.openPath ?? player.path else { return }
         isEditing = true
+        window?.makeFirstResponder(nil) // tags half written are saved before the bar goes
         editorHeight.constant = EditorView.height
+        tagHeight.constant = 0
+        tagBar.isHidden = true
         editor.isHidden = false
         transport.isEditing = true
         edit(path)
@@ -396,6 +440,8 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         guard isEditing else { return }
         isEditing = false
         editorHeight.constant = 0
+        tagHeight.constant = TagBar.height
+        tagBar.isHidden = false
         editor.isHidden = true
         editor.close()
         transport.isEditing = false
@@ -414,9 +460,13 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         }
         let draft = drafts[path].flatMap { $0.modified == sound.modified ? $0.cuts : nil }
         editor.show(sound, cuts: draft ?? Cuts(duration: info.duration), peaks: library.peaks(path))
-        // The stored waveform is enough to begin. The detailed one means decoding the file again.
+        sharpen(path)
+    }
+
+    /// The stored waveform is enough to begin. The detailed one means decoding the file again.
+    private func sharpen(_ path: String) {
         wanted.withLock { $0 = path }
-        let wanted = wanted, url = sound.url
+        let wanted = wanted, url = URL(fileURLWithPath: path)
         editQueue.async {
             guard wanted.withLock({ $0 == path }) else { return }
             let canReplace = CutWriter.canReplace(url), peaks = AudioProbe.finePeaks(url)
@@ -430,8 +480,9 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
 
     private func save(_ files: [[Cuts.Part]]) {
         guard let path = editor.path else { return }
+        let tags = library.sounds[path]?.tags ?? []
         write(path) {
-            try CutWriter.saveNew(URL(fileURLWithPath: path), files: files)
+            try CutWriter.saveNew(URL(fileURLWithPath: path), files: files, tags: tags)
         } then: { made in
             made.count == 1 ? "Saved \(made[0].lastPathComponent)" : "Saved \(made.count) new sounds"
         }
@@ -441,14 +492,14 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         guard let path = editor.path, let window else { return }
         editor.isBusy = true
         editQueue.async {
-            let sets = LiveSetFinder.sets(using: path).found
+            let sets = self.usage.users(of: [path])[path] ?? []
             DispatchQueue.main.async {
                 self.editor.isBusy = false
                 guard self.editor.path == path else { return }
                 if sets.isEmpty { return self.reallyReplace(path, parts) }
                 let alert = NSAlert()
-                alert.messageText = "“\(SoundName(fileName: (path as NSString).lastPathComponent).base)” is used in \(sets.count == 1 ? "a Live Set" : "\(sets.count) Live Sets")"
-                alert.informativeText = sets.prefix(6).joined(separator: ", ") + (sets.count > 6 ? " and \(sets.count - 6) more" : "") + ".\n\nTheir clips would play the shorter version and could lose their place. A new sound leaves them as they are."
+                alert.messageText = "“\(SoundName(fileName: (path as NSString).lastPathComponent).base)” is used in \(sets.count == 1 ? sets[0] : "\(sets.count) Live Sets and Max patches")"
+                alert.informativeText = (sets.count == 1 ? "" : sets.prefix(6).joined(separator: ", ") + (sets.count > 6 ? " and \(sets.count - 6) more" : "") + ".\n\n") + "Its clips would play the shorter version and could lose their place. A new sound leaves everything as it is."
                 alert.addButton(withTitle: "Save as New")
                 alert.addButton(withTitle: "Cancel")
                 alert.addButton(withTitle: "Replace Anyway")
@@ -492,7 +543,153 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
     @objc func saveCuts(_ sender: Any?) { if isEditing, editor.canSave { save([editor.wave.cuts.kept]) } }
     @objc func replaceWithCuts(_ sender: Any?) { if isEditing, editor.canSave, editor.canReplace { replace(editor.wave.cuts.kept) } }
     /// Reached when no text field wants ⌘Z.
-    @objc func undo(_ sender: Any?) { if isEditing { editor.undo() } }
+    @objc func undo(_ sender: Any?) {
+        if isEditing { return editor.undo() }
+        tagger.undo { [weak self] in self?.tagged($0, message: "Tags undone") }
+    }
+
+    // MARK: Tags
+
+    /// What the bar edits: the selection, or what is playing when nothing is selected.
+    private func showTags() {
+        let selected = list.selectedPaths, paths = selected.isEmpty ? [player.path].compactMap { $0 } : selected
+        let items = paths.compactMap { path in library.sounds[path].map { TagEdit.Item(path: path, tags: pending[path] ?? $0.tags) } }
+        let isNew = items.map(\.path) != tagBar.paths
+        tagBar.show(TagEdit(items))
+        if isNew { peek() }
+    }
+
+    /// Finds out who uses these files, to say it before anything is written.
+    private func peek() {
+        let paths = tagBar.paths, usage = usage, peeking = peeking
+        let turn = peeking.withLock { $0 += 1; return $0 }
+        let atHand = paths.filter(isInOtherHands)
+        peekQueue.async {
+            guard peeking.withLock({ $0 }) == turn else { return }
+            var users = usage.users(of: paths, isPeek: true)
+            for path in atHand where users[path] == nil { users[path] = ["an open project"] }
+            let found = users
+            DispatchQueue.main.async { if self.tagBar.paths == paths { self.tagBar.show(users: found) } }
+        }
+    }
+
+    /// Dropped on Live or Max, which are still open: perhaps in a project that has not been saved, and that no search can find.
+    private func isInOtherHands(_ path: String) -> Bool {
+        guard let date = carried[path] else { return false }
+        return NSWorkspace.shared.runningApplications.contains { app in
+            let id = app.bundleIdentifier?.lowercased() ?? ""
+            return (id.hasPrefix("com.ableton.live") || id.hasPrefix("com.cycling74.max")) && app.launchDate ?? .distantPast < date
+        }
+    }
+
+    private func tag(_ items: [TagEdit.Item], renamesUsed: Bool) {
+        guard !items.isEmpty else { return }
+        guard items.count > 200, let window else { return write(items, renamesUsed: renamesUsed) }
+        let alert = NSAlert()
+        alert.messageText = "Change the tags of \(items.count.formatted()) sounds?"
+        alert.informativeText = "Their files are renamed. ⌘Z brings the names back."
+        alert.addButton(withTitle: "Change Tags")
+        alert.addButton(withTitle: "Cancel")
+        // Not now: the field may be in the middle of giving up the keyboard.
+        DispatchQueue.main.async {
+            alert.beginSheetModal(for: window) { answer in
+                if answer == .alertFirstButtonReturn { return self.write(items, renamesUsed: renamesUsed) }
+                self.tagBar.show(TagEdit([])) // forget what was typed
+                self.showTags()
+            }
+        }
+    }
+
+    private func write(_ items: [TagEdit.Item], renamesUsed: Bool = false, then finish: (() -> Void)? = nil) {
+        for item in items { pending[item.path] = item.tags }
+        showTags()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            // The files themselves take milliseconds. Opening every Set for the first time does not.
+            if items.contains(where: { self.pending[$0.path] == $0.tags }) { self.say("Looking through your Live Sets and patches first. Only this once") }
+        }
+        let used = Set(items.map(\.path).filter(isInOtherHands))
+        tagger.apply(items, used: used, renamesUsed: renamesUsed) { [weak self] outcome in
+            guard let self else { return }
+            for item in items where self.pending[item.path] == item.tags { self.pending[item.path] = nil }
+            finish?()
+            let count = outcome.changes.count
+            self.tagged(outcome, message: count > 1 ? "Tagged \(count.formatted()) sounds" + (outcome.kept > 0 ? ", \(outcome.kept) kept their name" : "") : nil)
+        }
+    }
+
+    /// Everything that knew these sounds by their path learns the new one.
+    private func tagged(_ outcome: Tagger.Outcome, message: String?) {
+        canUndoTags = outcome.canUndo
+        let names = Dictionary(outcome.changes.filter { $0.from != $0.to }.map { ($0.from, $0.to) }, uniquingKeysWith: { _, last in last })
+        if let path = player.path, let new = names[path] { player.moved(to: new) }
+        if let path = editor.path, let new = names[path] { editor.moved(to: new); sharpen(new) }
+        for (old, new) in names {
+            if let draft = drafts.removeValue(forKey: old) { drafts[new] = draft }
+            if let date = carried.removeValue(forKey: old) { carried[new] = date }
+            sticky.remove(old)
+        }
+        sticky.formUnion(outcome.changes.map(\.to))
+        library.follow(outcome.changes)
+        list.follow(names)
+        tagBar.follow(names)
+        if let problem = outcome.problem {
+            tagBar.showProblem(outcome.failed > 1 ? "\(outcome.failed.formatted()) sounds could not be tagged. \(problem)" : problem)
+        }
+        showTags()
+        peek()
+        showPlayer()
+        if let message { say(message) }
+    }
+
+    @objc func editTags(_ sender: Any?) {
+        closeEditor()
+        tagBar.focus()
+    }
+
+    private func renameTag(_ tag: String) {
+        guard let window else { return }
+        let sounds = library.sounds.values.filter { $0.tags.contains(tag) }
+        let field = NSTextField(string: tag)
+        field.frame = NSRect(x: 0, y: 0, width: 240, height: 24)
+        let alert = NSAlert()
+        alert.messageText = "Rename the tag “\(tag)”"
+        alert.informativeText = "On \(sounds.count == 1 ? "1 sound" : "\(sounds.count.formatted()) sounds"), whose files are renamed too. With the name of another tag, the two become one."
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: window) { [weak self] answer in
+            guard let self, answer == .alertFirstButtonReturn, let new = SoundName.tags(fromInput: field.stringValue).first, new != tag else { return }
+            self.write(sounds.map { sound in
+                let others = Set(sound.tags).contains(new)
+                return TagEdit.Item(path: sound.path, tags: others ? sound.tags.filter { $0 != tag } : sound.tags.map { $0 == tag ? new : $0 })
+            }, then: { if self.source == .tag(tag) { self.source = .tag(new) } })
+        }
+    }
+
+    private func removeTag(_ tag: String) {
+        guard let window else { return }
+        let sounds = library.sounds.values.filter { $0.tags.contains(tag) }
+        let alert = NSAlert()
+        alert.messageText = "Remove the tag “\(tag)” from \(sounds.count == 1 ? "1 sound" : "\(sounds.count.formatted()) sounds")?"
+        alert.informativeText = "The sounds stay. Only their file names change, and ⌘Z brings the tag back."
+        alert.addButton(withTitle: "Remove Tag")
+        alert.addButton(withTitle: "Cancel")
+        alert.beginSheetModal(for: window) { [weak self] answer in
+            if answer == .alertFirstButtonReturn { self?.write(sounds.map { TagEdit.Item(path: $0.path, tags: $0.tags.filter { $0 != tag }) }) }
+        }
+    }
+
+    // MARK: Light and dark
+
+    private func lookChanged() {
+        picture.layer?.contents = Bundle.main.image(forResource: Theme.isDark ? "metal-dark" : "metal")
+        func redraw(_ view: NSView) { view.needsDisplay = true; view.subviews.forEach(redraw) }
+        if let root = window?.contentView { redraw(root) }
+    }
+
+    @objc func toggleLook(_ sender: Any?) { Theme.look = Theme.isDark ? .light : .dark }
+    @objc func changeLook(_ sender: NSMenuItem) { Theme.look = Theme.Look(rawValue: sender.tag) ?? .light }
 
     // MARK: Actions
 
@@ -565,7 +762,9 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
             return isEditing || list.openPath != nil || player.path != nil
         case #selector(saveCuts(_:)): return isEditing && editor.canSave
         case #selector(replaceWithCuts(_:)): return isEditing && editor.canSave && editor.canReplace
-        case #selector(undo(_:)): return isEditing && editor.canUndo
+        case #selector(changeLook(_:)): item.state = item.tag == Theme.look.rawValue ? .on : .off
+        case #selector(editTags(_:)): return !tagBar.paths.isEmpty
+        case #selector(undo(_:)): return isEditing ? editor.canUndo : canUndoTags
         default: break
         }
         return true
@@ -573,7 +772,7 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
 
     // MARK: Search field
 
-    func controlTextDidChange(_ notification: Notification) { filter() }
+    func controlTextDidChange(_ notification: Notification) { sticky = []; filter() }
 
     /// Return or the down arrow goes from the search straight to the results.
     func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {

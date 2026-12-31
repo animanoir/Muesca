@@ -24,6 +24,7 @@ open /Applications/Muesca.app
 | Search | ⌘F. `metal -loud` finds "metal" without "loud" |
 | Take a sound to Live or Max | Drag its row. ⌘C copies the file |
 | Keep the window above Live | **Float over Live**, ⌘T |
+| Light or dark | The half circle button next to **Float over Live**, or the View menu, which can also follow the system |
 
 Sounds stay where they are: nothing is moved or copied. New recordings show up on their own once they finish writing.
 
@@ -47,19 +48,42 @@ Nothing is written until you save, and you can move to another sound and come ba
 
 - **Save as new** (⌘S) writes `name-2+tags.wav` next to the original.
 - **Save pieces** turns each part that is left into its own sound.
-- **Replace original** (⇧⌘S) moves the original to the Trash. If a Live Set uses that file, Muesca tells you which one before doing it.
+- **Replace original** (⇧⌘S) moves the original to the Trash. If a Live Set or a Max patch uses that file, Muesca tells you which one before doing it.
 
 WAV, AIFF and CAF keep their format, and every sample away from the cuts stays identical. Cuts land on zero crossings with a 1 ms fade. MP3, AAC and FLAC are saved as a new 24-bit WAV and cannot be replaced. Markers and metadata inside the file are not carried over.
 
-## Tags live in the file name
+## Tagging
 
-`balero_seco+mechanical+dry.wav` is the sound `balero_seco` with two tags. The separator is `+` because commas and spaces split file names inside Max messages. A tag is written in lowercase letters, digits and `-`; a lone number needs three digits, so `kick+808.wav` has a tag and `snare+2.wav` does not.
+Press T, or click the **Tags** field, and type them separated by commas: `metal, dry, field`. Next to the field you see what the file will be called before you save.
 
-The file name is the source of truth. `~/Library/Application Support/Muesca/library.sqlite` is only a cache, except for the list of folders.
+| Action | How |
+|---|---|
+| Save | Return, or click anywhere else |
+| Save and go on to the next sound | ↓ (or ↑ for the previous one). The cursor stays in the field |
+| Complete a tag you already use | Tab |
+| Add or remove a tag with one click | The row under the field. While you type it only shows the ones that match |
+| Tag several sounds at once | Select them (⌘A, ⇧ or ⌘ and click). The field shows the tags they share |
+| Leave without saving | Esc |
+| Undo | ⌘Z, up to the last 100 changes. The files get their old names back |
+| Rename or remove a tag everywhere | Right-click it in the sidebar |
+
+### Tags live in the file name
+
+`balero_seco+mechanical+dry.wav` is the sound `balero_seco` with two tags. You type commas and Muesca writes `+`, because commas and spaces split file names inside Max messages. Accents, capitals and spaces are cleaned up: `Muy Metálico` becomes `muy-metalico`. A lone number needs three digits, so `kick+808.wav` has a tag and `snare+2.wav` does not.
+
+The analysis file that Live leaves next to a sample (`.asd`) is renamed with it. An existing file is never overwritten.
+
+### Sounds that a project already uses
+
+Renaming a sample breaks the Live Sets and Max patches that use it. Before renaming, Muesca looks for the file in every `.als` and `.maxpat` that Spotlight knows about. If one uses it, the file keeps its name and its tags are saved inside it (in an extended attribute, `xyz.animanoir.muesca.tags`). Search and filters work the same. **Rename anyway** writes them in the name regardless.
+
+The same happens with a sound you drag to Live or Max while that program is still open, since the project may not be saved yet. Tags inside a file are lost if it goes through something that drops extended attributes, such as some cloud services or a USB drive formatted as FAT.
+
+`~/Library/Application Support/Muesca/library.sqlite` is only a cache, except for the list of folders.
 
 ## Structure
 
-- `Sources/MuescaCore`: names, scanning, search, waveforms and SQLite. No AppKit, covered by tests (`swift test`, which needs Xcode).
+- `Sources/MuescaCore`: names, tags, scanning, search, waveforms and SQLite. No AppKit, covered by tests (`swift test`, which needs Xcode).
 - `Sources/MuescaAudio`: decoding, cutting and writing files. Tests check the result sample by sample.
 - `Sources/Muesca`: the app.
 - `.github/workflows/build.yml`: builds, tests and photographs the app on a Mac. Manual only.
@@ -68,9 +92,10 @@ The file name is the source of truth. `~/Library/Application Support/Muesca/libr
 
 - [x] Folders, list, search and playback
 - [x] Drag out to Live and Max
-- [ ] Write tags from the app (renames the file and its `.asd`, warns when a Live Set uses it)
 - [x] Play, stop, volume and progress bar
 - [x] Manual cutting: remove parts, then save as new or replace
+- [x] Write tags from the app, one sound or many
+- [x] Dark theme
 - [ ] Playlists, Anchor and Tray
 
 The Chakra Petch typeface is under the SIL Open Font License (`Resources/Fonts/OFL.txt`).

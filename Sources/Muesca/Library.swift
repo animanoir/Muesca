@@ -86,6 +86,28 @@ final class Library {
         onChange()
     }
 
+    /// Files that the app has just renamed or tagged. Everything known about them comes along, so nothing is read again.
+    func follow(_ changes: [Retag]) {
+        var unread: [Sound] = []
+        for change in changes {
+            let (from, to) = (change.from, change.to)
+            guard let sound = sounds.removeValue(forKey: from)?.retagged(change) else { continue }
+            sounds[to] = sound
+            if from != to {
+                if let peaks = unsaved.removeValue(forKey: from) { unsaved[to] = peaks }
+                if let peaks = recent.removeValue(forKey: from) { recent[to] = peaks }
+                if finished.remove(from) != nil { finished.insert(to) }
+                waiting.remove(from)
+            }
+            if sound.info == nil { unread.append(sound) } // also when it was half read: that result belongs to a name that is gone
+        }
+        write({ try $0.move(changes) }, then: {
+            for change in changes where !self.finished.contains(change.to) { self.unsaved[change.to] = nil }
+        })
+        read(unread)
+        onChange()
+    }
+
     private func put(_ list: [Sound]) {
         for sound in list {
             sounds[sound.path] = sound
@@ -165,7 +187,10 @@ final class Library {
         guard folders.contains(folder) else { return }
         if let changes {
             let returned = offline.remove(folder) != nil
-            let fresh = changes.changed.map(Sound.init)
+            // What the app itself renamed while this scan was running is already here, with its waveform.
+            let fresh = changes.changed.map(Sound.init).filter { new in
+                sounds[new.path].map { $0.size != new.size || $0.modified != new.modified || $0.ownTags != new.ownTags } ?? true
+            }
             put(fresh)
             for path in changes.removed { sounds[path] = nil }
             waiting.subtract(changes.removed)

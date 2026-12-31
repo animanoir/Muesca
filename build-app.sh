@@ -11,7 +11,7 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$(swift build -c release --show-bin-path)/Muesca" "$app/Contents/MacOS/"
 cp Resources/Info.plist "$app/Contents/"
-cp -R Resources/metal.jpg Resources/Fonts "$app/Contents/Resources/"
+cp -R Resources/metal.jpg Resources/metal-dark.jpg Resources/Fonts "$app/Contents/Resources/"
 # Ad hoc signature: enough to run on this Mac.
 codesign --force --sign - "$app"
 echo "Built $app"

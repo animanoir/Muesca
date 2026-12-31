@@ -1,4 +1,5 @@
 import AppKit
+import MuescaAudio
 import MuescaCore
 
 @main
@@ -19,13 +20,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Theme.registerFonts()
+        Theme.apply()
         NSApp.mainMenu = MainMenu.make()
         do {
             let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
                 .appendingPathComponent("Muesca", isDirectory: true)
             try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
             let library = try Library(at: support.appendingPathComponent("library.sqlite"))
-            let controller = MainWindowController(library: library)
+            let usage = UsageIndex(cache: support.appendingPathComponent("usage.plist"))
+            let controller = MainWindowController(library: library, usage: usage)
             self.controller = controller
             controller.showWindow(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -80,6 +83,7 @@ enum MainMenu {
             item("Cut", #selector(NSText.cut(_:)), "x"), item("Copy", #selector(NSText.copy(_:)), "c"),
             item("Paste", #selector(NSText.paste(_:)), "v"), item("Select All", #selector(NSText.selectAll(_:)), "a"), .separator(),
             item("Find", #selector(MainWindowController.focusSearch(_:)), "f"),
+            item("Edit Tags", #selector(MainWindowController.editTags(_:)), "l"),
             item("Cut Parts of This Sound", #selector(MainWindowController.toggleEditor(_:)), "e"),
         ])
         let orders = zip(Order.allCases, ["Newest First", "Name", "Duration"]).map { order, title in
@@ -87,7 +91,12 @@ enum MainMenu {
             entry.tag = order.rawValue
             return entry
         }
-        add(to: bar, "View", orders + [.separator(), item("Float over Other Apps", #selector(MainWindowController.toggleFloat(_:)), "t")])
+        let looks = zip(Theme.Look.allCases, ["Light", "Dark", "Match System"]).map { look, title in
+            let entry = item(title, #selector(MainWindowController.changeLook(_:)))
+            entry.tag = look.rawValue
+            return entry
+        }
+        add(to: bar, "View", orders + [.separator()] + looks + [.separator(), item("Float over Other Apps", #selector(MainWindowController.toggleFloat(_:)), "t")])
         add(to: bar, "Playback", [
             item("Play or Pause", #selector(MainWindowController.togglePlay(_:)), "p"),
             item("Stop", #selector(MainWindowController.stopPlaying(_:)), "."), .separator(),

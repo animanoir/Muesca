@@ -74,7 +74,7 @@ final class AudioTests: XCTestCase {
     func testWhatStaysIsIdentical() throws {
         for (name, bits, float, channels) in [("a.wav", 16, false, 1), ("b.wav", 24, false, 2), ("c.wav", 32, true, 2), ("d.aif", 16, false, 2), ("e.aiff", 24, false, 1), ("f.caf", 24, false, 2), ("g.wav", 24, false, 4)] as [(String, Int, Bool, AVAudioChannelCount)] {
             let source = try make(name, channels: channels, bits: bits, float: float)
-            let made = try CutWriter.saveNew(source, files: [half])
+            let made = try CutWriter.saveNew(source, files: [half], tags: [])
             XCTAssertEqual(made.map(\.lastPathComponent), [name.replacingOccurrences(of: ".", with: "-2.")])
             try check(source, made[0])
             let old = try description(source), new = try description(made[0])
@@ -85,7 +85,7 @@ final class AudioTests: XCTestCase {
 
     func testLongPartsAcrossBuffers() throws {
         let source = try make("long.wav", seconds: 6, channels: 1, bits: 16)
-        let made = try CutWriter.saveNew(source, files: [[0.5...5.5]])[0]
+        let made = try CutWriter.saveNew(source, files: [[0.5...5.5]], tags: [])[0]
         let a = try samples(source)[0], b = try samples(made)[0]
         XCTAssertEqual(b.count, 240_000)
         XCTAssertEqual(Array(b[48..<239_952]), Array(a[24_048..<263_952]))
@@ -96,7 +96,7 @@ final class AudioTests: XCTestCase {
         let source = try make("song+field.m4a", id: kAudioFormatMPEG4AAC)
         XCTAssertFalse(CutWriter.canReplace(source))
         XCTAssertThrowsError(try CutWriter.replace(source, parts: half))
-        let made = try CutWriter.saveNew(source, files: [half])
+        let made = try CutWriter.saveNew(source, files: [half], tags: ["field"])
         XCTAssertEqual(made.map(\.lastPathComponent), ["song-2+field.wav"])
         XCTAssertEqual(try description(made[0]).mBitsPerChannel, 24)
         XCTAssertEqual(try description(made[0]).mFormatID, kAudioFormatLinearPCM)
@@ -105,12 +105,12 @@ final class AudioTests: XCTestCase {
     func testPieces() throws {
         let source = try make("pasos+field.wav")
         FileManager.default.createFile(atPath: dir.appendingPathComponent("pasos-3+other.wav").path, contents: nil)
-        let made = try CutWriter.saveNew(source, files: half.map { [$0] })
+        let made = try CutWriter.saveNew(source, files: half.map { [$0] }, tags: ["field"])
         XCTAssertEqual(made.map(\.lastPathComponent), ["pasos-2+field.wav", "pasos-4+field.wav"])
         XCTAssertEqual(try made.map { try samples($0)[0].count }, [12_000, 24_000])
         let dates = try made.map { try XCTUnwrap(FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date) }
         XCTAssertGreaterThan(dates[0], dates[1], "newest first is also first piece first")
-        XCTAssertThrowsError(try CutWriter.saveNew(source, files: [[]]))
+        XCTAssertThrowsError(try CutWriter.saveNew(source, files: [[]], tags: []))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path).count, 4, "a failure leaves nothing behind")
     }
 
@@ -118,8 +118,10 @@ final class AudioTests: XCTestCase {
         let source = try make("golpe.wav")
         let copy = dir.appendingPathComponent("copy.wav")
         try FileManager.default.copyItem(at: source, to: copy)
+        try OwnTags.write(["dry"], to: source.path)
         try CutWriter.replace(source, parts: half)
         try check(copy, source)
+        XCTAssertEqual(OwnTags.read(source.path), ["dry"])
     }
 
     func testZeroCrossing() throws {
@@ -148,7 +150,29 @@ final class AudioTests: XCTestCase {
         zip.arguments = ["-k", xml.path] // keeps the name in the header
         try zip.run(); zip.waitUntilExit()
         let data = try Data(contentsOf: URL(fileURLWithPath: xml.path + ".gz"))
-        XCTAssertEqual(LiveSetFinder.unzip(data), try Data(contentsOf: xml))
-        XCTAssertNil(LiveSetFinder.unzip(Data(count: 40)))
+        XCTAssertEqual(UsageIndex.unzip(data), try Data(contentsOf: xml))
+        XCTAssertNil(UsageIndex.unzip(Data(count: 40)))
+    }
+
+    func testUsageIndex() throws {
+        let als = dir.appendingPathComponent("tema.als"), patch = dir.appendingPathComponent("granos.maxpat"), cache = dir.appendingPathComponent("usage.plist")
+        func write(set path: String) throws {
+            let xml = dir.appendingPathComponent("x")
+            try Data(String(repeating: "<Path Value=\"\(path)\" />", count: 90).utf8).write(to: xml)
+            let zip = Process()
+            zip.executableURL = URL(fileURLWithPath: "/usr/bin/gzip")
+            zip.arguments = ["-f", xml.path]
+            try zip.run(); zip.waitUntilExit()
+            try? FileManager.default.removeItem(at: als)
+            try FileManager.default.moveItem(atPath: xml.path + ".gz", toPath: als.path)
+        }
+        try write(set: "/m/kick.wav")
+        try Data(#"{"text": "buffer~ a snare.aif"}"#.utf8).write(to: patch)
+        let list = [als.path, patch.path, dir.path + "/gone.als"]
+        let asked = ["/m/kick.wav", "/other/kick.wav", "/m/snare.aif", "/m/none.wav"]
+        XCTAssertEqual(UsageIndex(cache: cache) { list }.users(of: asked), ["/m/kick.wav": ["tema.als"], "/m/snare.aif": ["granos.maxpat"]])
+        XCTAssertEqual(UsageIndex(cache: cache) { [] }.users(of: asked).count, 2, "from what it wrote down, even without Spotlight")
+        try write(set: "/other/kick.wav")
+        XCTAssertEqual(UsageIndex(cache: cache) { list }.users(of: asked)["/other/kick.wav"], ["tema.als"])
     }
 }
