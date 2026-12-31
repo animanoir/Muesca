@@ -564,8 +564,7 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         files.undo { [weak self] in $0.isAboutTrash ? self?.restored($0) : self?.tagged($0, message: "Tags undone") }
     }
 
-    /// Called when the app quits. (`NSWindowController.close` is about the window, which is going away too.)
-    override func close() { files.close(); super.close() }
+    func appWillQuit() { files.close() }
 
     // MARK: Deleting
 

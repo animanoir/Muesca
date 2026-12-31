@@ -95,12 +95,12 @@ jobs:
           find_ "lamina"; key 'key code 51 using command down'; sleep 1; screencapture -x shots/d4-used.png; key 'key code 53'; sleep 0.5
           test -f "$field/lamina_golpe+hits+metal.wav"
           # All of them
-          key 'keystroke "f" using command down'; key 'keystroke "a" using command down'; key 'keystroke "a"'; sleep 0.4; key 'key code 125'; sleep 0.4
+          key 'keystroke "f" using command down'; key 'keystroke "a" using command down'; key 'keystroke "steps"'; sleep 0.4; key 'key code 125'; sleep 0.4
           key 'key code 51 using command down'; sleep 1.5; screencapture -x shots/d5-next.png
           key 'keystroke "f" using command down'; key 'keystroke "a" using command down'; key 'key code 51'; sleep 0.4; key 'key code 125' 
           key 'keystroke "a" using command down'; sleep 0.3; key 'key code 51 using command down'; sleep 1; screencapture -x shots/d6-many.png
           key 'click (first button of sheet 1 of window 1 of process "Muesca" whose name starts with "Delete")'; sleep 1.5; screencapture -x shots/d7-empty.png; files "all deleted" >> shots/delete-files.txt
-          test ! -e "$field/lamina_golpe+hits+metal.wav"
+          test ! -e "$field/lamina_golpe+hits+metal.wav"; test ! -e "$field/roto.wav"
           # Emptied by hand, which is also what the app sees when macOS does not let it into the Trash
           rm -rf ~/.Trash/*
           key 'keystroke "z" using command down'; sleep 1; key 'keystroke "z" using command down'; sleep 1; screencapture -x shots/d8-all-back.png; files "all back" >> shots/delete-files.txt
@@ -149,6 +149,7 @@ jobs:
 
           # The second launch reads nothing again
           key 'keystroke "q" using command down'; sleep 2
+          find "$TMPDIR/TemporaryItems" "$(getconf DARWIN_USER_TEMP_DIR)" -path '*Muesca*' > shots/left-behind.txt 2> /dev/null || true
           open -a "$PWD/build/Muesca.app"; sleep 5
           screencapture -x shots/8-again.png
           usage "second launch"
