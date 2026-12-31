@@ -35,6 +35,7 @@ final class Player {
     func cue(_ path: String) {
         deck.stop()
         prepare(path, at: 0)
+        duration = 0 // the file may be a new version of the same sound
         state = .stopped
     }
 

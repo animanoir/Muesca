@@ -108,6 +108,8 @@ final class AudioTests: XCTestCase {
         let made = try CutWriter.saveNew(source, files: half.map { [$0] })
         XCTAssertEqual(made.map(\.lastPathComponent), ["pasos-2+field.wav", "pasos-4+field.wav"])
         XCTAssertEqual(try made.map { try samples($0)[0].count }, [12_000, 24_000])
+        let dates = try made.map { try XCTUnwrap(FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date) }
+        XCTAssertGreaterThan(dates[0], dates[1], "newest first is also first piece first")
         XCTAssertThrowsError(try CutWriter.saveNew(source, files: [[]]))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path).count, 4, "a failure leaves nothing behind")
     }

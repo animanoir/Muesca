@@ -278,7 +278,7 @@ final class CoreTests: XCTestCase {
     func testPeaksWithMoreColumns() {
         var builder = PeakBuilder(totalFrames: 1000, columns: 250)
         var samples = [Float](repeating: 0, count: 1000); samples[501] = 1
-        builder.add(channels: [UnsafePointer(samples)], frames: 1000)
+        samples.withUnsafeBufferPointer { builder.add(channels: [$0.baseAddress!], frames: 1000) }
         let peaks = builder.finish()
         XCTAssertEqual(peaks.count, 250)
         XCTAssertEqual(peaks.firstIndex(of: 255), 125)

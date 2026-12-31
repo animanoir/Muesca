@@ -80,6 +80,11 @@ public enum CutWriter {
             made.forEach { try? FileManager.default.removeItem(at: $0) } // all the pieces or none
             throw error
         }
+        // The list shows the newest first: a hair of difference keeps the pieces in their order, also when dragged together.
+        let now = Date()
+        for (i, file) in made.enumerated() {
+            try? FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-0.01 * Double(i))], ofItemAtPath: file.path)
+        }
         return made
     }
 
