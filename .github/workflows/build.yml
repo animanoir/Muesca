@@ -18,18 +18,25 @@ jobs:
       - name: Open it with a folder of sounds
         run: |
           python3 .github/make-sounds.py "$RUNNER_TEMP/Field recordings"
+          # Leaves a strip of desktop on the right, to drop a sound on it
+          defaults write xyz.animanoir.muesca "NSWindow Frame Main" "0 100 820 560 0 0 1024 743 "
           open -a "$PWD/build/Muesca.app" "$RUNNER_TEMP/Field recordings"
           sleep 6
           mkdir shots
           screencapture -x shots/1-list.png
           pgrep -x Muesca
+          swift .github/drag.swift 460 370 950 400 || true
+          sleep 3
+          ls -la ~/Desktop | tee shots/dropped.txt
+          screencapture -x shots/2-dropped.png
           osascript -e 'tell application "System Events" to keystroke "f" using command down' -e 'delay 0.3' \
                     -e 'tell application "System Events" to key code 125' -e 'delay 0.3' \
                     -e 'tell application "System Events" to key code 125' || true
           sleep 1
-          screencapture -x shots/2-open.png
+          screencapture -x shots/3-open.png
           ps -o %cpu,rss,command -p "$(pgrep -x Muesca)" | tee shots/process.txt
           sleep 20
+          screencapture -x shots/4-ended.png
           ps -o %cpu,rss,command -p "$(pgrep -x Muesca)" | tee -a shots/process.txt
       - name: Crash reports
         if: failure()

@@ -1,43 +1,47 @@
 # Muesca
 
-Biblioteca de sonidos local para macOS: escuchar, buscar y arrastrar directo a Ableton Live o Max/MSP. Swift y AppKit, sin dependencias.
+A local sound library for macOS. Listen, search and drag sounds straight into Ableton Live or Max/MSP. Written in Swift and AppKit, with no dependencies.
 
-## Instalar
+## Install
 
-Pide macOS 14 y las Command Line Tools (`xcode-select --install`).
+Requires macOS 14 and the Command Line Tools (`xcode-select --install`).
 
 ```sh
 ./build-app.sh install
 open /Applications/Muesca.app
 ```
 
-## Usar
+## Use
 
-| Acción | Cómo |
+| Action | How |
 |---|---|
-| Añadir carpetas | **Add folder**, ⌘O, o soltarlas en la ventana o en el icono del Dock |
-| Quitar, reescanear | Clic derecho en la carpeta. Quitarla nunca borra archivos |
-| Escuchar | ↑ ↓ para recorrer, espacio para parar o repetir, clic en la onda para saltar |
-| Buscar | ⌘F. `metal -loud` busca "metal" sin "loud" |
-| Llevar a Live o Max | Arrastrar la fila. ⌘C copia el archivo |
-| Mantener encima de Live | **Float over Live**, ⌘T |
+| Add folders | **Add folder**, ⌘O, or drop them on the window or the Dock icon |
+| Remove or rescan a folder | Right-click it. Removing a folder never deletes files |
+| Listen | ↑ ↓ to move through sounds, space to stop or replay, click the waveform to jump |
+| Search | ⌘F. `metal -loud` finds "metal" without "loud" |
+| Take a sound to Live or Max | Drag its row. ⌘C copies the file |
+| Keep the window above Live | **Float over Live**, ⌘T |
 
-## Tags en el nombre
+Sounds stay where they are: nothing is moved or copied. New recordings show up on their own once they finish writing.
 
-`balero_seco+mechanical+dry.wav` es el sonido `balero_seco` con dos tags. El nombre del archivo es la fuente de verdad; `~/Library/Application Support/Muesca/library.sqlite` es solo caché, salvo la lista de carpetas.
+## Tags live in the file name
 
-## Estructura
+`balero_seco+mechanical+dry.wav` is the sound `balero_seco` with two tags. The separator is `+` because commas and spaces split file names inside Max messages.
 
-- `Sources/MuescaCore`: nombres, escaneo, búsqueda, ondas y SQLite. Sin AppKit, con pruebas (`swift test`, que pide Xcode).
-- `Sources/Muesca`: la app.
-- `.github/workflows/build.yml`: compila, prueba y captura la app en una Mac. Solo se lanza a mano.
+The file name is the source of truth. `~/Library/Application Support/Muesca/library.sqlite` is only a cache, except for the list of folders.
 
-## Pendiente
+## Structure
 
-- [x] Carpetas, lista, búsqueda y reproducción
-- [x] Arrastrar a Live y Max
-- [ ] Escribir tags desde la app (renombra el archivo y su `.asd`, avisa si un Live Set lo usa)
-- [ ] Playlists, Anchor y Tray
-- [ ] Cortar a mano: quitar partes, guardar como nuevo o reemplazar
+- `Sources/MuescaCore`: names, scanning, search, waveforms and SQLite. No AppKit, covered by tests (`swift test`, which needs Xcode).
+- `Sources/Muesca`: the app.
+- `.github/workflows/build.yml`: builds, tests and photographs the app on a Mac. Manual only.
 
-La tipografía Chakra Petch usa la licencia OFL (`Resources/Fonts/OFL.txt`).
+## Roadmap
+
+- [x] Folders, list, search and playback
+- [x] Drag out to Live and Max
+- [ ] Write tags from the app (renames the file and its `.asd`, warns when a Live Set uses it)
+- [ ] Playlists, Anchor and Tray
+- [ ] Manual cutting: remove parts, then save as new or replace
+
+The Chakra Petch typeface is under the SIL Open Font License (`Resources/Fonts/OFL.txt`).

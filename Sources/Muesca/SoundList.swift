@@ -54,6 +54,7 @@ final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         scroll.documentView = table
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
+        scroll.scrollerStyle = .overlay
         for view in [ruler, scroll] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
@@ -247,16 +248,16 @@ final class StripView: NSTableCellView {
         drawWave(sound.info?.peaks ?? [], in: openWave)
     }
 
-    /// One bar every two points, each the loudest of the peaks it covers.
+    /// One bar per point, each the loudest of the peaks it covers.
     private func drawWave(_ peaks: [UInt8], in rect: NSRect) {
         guard !peaks.isEmpty, let context = NSGraphicsContext.current?.cgContext else { return }
-        let bars = max(1, Int(rect.width / 2)), half = rect.height / 2 - 2
+        let bars = max(1, Int(rect.width)), half = rect.height / 2 - 2
         var rects: [CGRect] = []
         rects.reserveCapacity(bars)
         for i in 0..<bars {
             let from = i * peaks.count / bars, to = max(from + 1, (i + 1) * peaks.count / bars)
             let reach = max(0.5, CGFloat(peaks[from..<to].max() ?? 0) / 255 * half)
-            rects.append(CGRect(x: rect.minX + CGFloat(i) * 2, y: rect.midY - reach, width: 1, height: reach * 2))
+            rects.append(CGRect(x: rect.minX + CGFloat(i), y: rect.midY - reach, width: 1, height: reach * 2))
         }
         context.setFillColor(Theme.ink.cgColor)
         context.fill(rects)

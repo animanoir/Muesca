@@ -87,5 +87,6 @@ final class FillView: NSView {
     private let fill: NSColor
     init(_ fill: NSColor) { self.fill = fill; super.init(frame: .zero); translatesAutoresizingMaskIntoConstraints = false }
     required init?(coder: NSCoder) { fatalError("not used") }
-    override func draw(_ dirtyRect: NSRect) { fill.setFill(); dirtyRect.fill() }
+    /// Never fill `dirtyRect` itself: since macOS 14 views do not clip, and it can reach far outside `bounds`.
+    override func draw(_ dirtyRect: NSRect) { fill.setFill(); bounds.fill() }
 }
