@@ -28,7 +28,7 @@ open /Applications/Muesca.app
 | Keep the window above Live | **Float over Live**, ⌘T |
 | Light or dark | The half circle button next to **Float over Live**, or the View menu, which can also follow the system |
 
-Sounds stay where they are: nothing is moved or copied. Deleted files go to the Trash together with their `.asd`, never away for good, and Muesca asks first when there are several or when a Live Set or a Max patch uses one. New recordings show up on their own once they finish writing.
+Sounds stay where they are: nothing is moved or copied. Deleted files go to the Trash together with their `.asd`, never away for good, and Muesca asks first when there are several or when a Live Set or a Max patch uses one. macOS may not let the app into the Trash, so until you quit it keeps a clone aside for ⌘Z. In that case the sound comes back and a copy stays in the Trash. New recordings show up on their own once they finish writing.
 
 A waveform appears once Muesca has read the file. That happens one time per file, in the background, starting with whatever is on screen. You can listen and drag before it finishes, and quit halfway: it picks up where it left off.
 

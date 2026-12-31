@@ -100,17 +100,14 @@ public enum CutWriter {
         if let created = try? FileManager.default.attributesOfItem(atPath: source.path)[.creationDate] {
             try? FileManager.default.setAttributes([.creationDate: created], ofItemAtPath: temporary.path)
         }
-        var trashed: NSURL?
-        try FileManager.default.trashItem(at: source, resultingItemURL: &trashed)
+        // Live's analysis goes too: it describes the old audio, and Live makes a new one by itself.
+        let original = try Trashed(source.path)
         do {
             try FileManager.default.moveItem(at: temporary, to: source)
         } catch {
-            if let trashed { try? FileManager.default.moveItem(at: trashed as URL, to: source) }
+            try? original.restore()
             throw error
         }
-        // Live's analysis describes the old audio. It makes a new one by itself.
-        let analysis = URL(fileURLWithPath: source.path + ".asd")
-        if FileManager.default.fileExists(atPath: analysis.path) { try? FileManager.default.trashItem(at: analysis, resultingItemURL: nil) }
     }
 
     /// Writes to a temporary folder on the same disk, so that a half written file never appears among the sounds.

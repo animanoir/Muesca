@@ -209,21 +209,28 @@ final class CoreTests: XCTestCase {
         let path = try file("lámina+metal.wav", bytes: 9, age: 500); try file("lámina+metal.wav.asd")
         try OwnTags.write(["dry"], to: path)
         let before = Scanner.stamp(URL(fileURLWithPath: path))!
-        let trashed = try Trashed.apply(path)
-        XCTAssertEqual(trashed.path, path)
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [])
-        // never over another file that took its name meanwhile
-        try file("lámina+metal.wav", bytes: 1)
-        XCTAssertThrowsError(try trashed.restore()) { XCTAssertEqual($0 as? Retag.Failure, .taken("lámina+metal.wav")) }
-        try FileManager.default.removeItem(atPath: path)
-        try trashed.restore()
-        let after = Scanner.stamp(URL(fileURLWithPath: path))!
-        XCTAssertEqual([after.modified, Double(after.size)], [before.modified, 9])
-        XCTAssertEqual(after.ownTags, ["dry"])
-        XCTAssertTrue(FileManager.default.fileExists(atPath: path + ".asd"))
-        try FileManager.default.removeItem(atPath: path)
-        XCTAssertThrowsError(try trashed.restore()) { XCTAssertEqual($0 as? Trashed.Failure, .gone("lámina+metal.wav")) }
-        XCTAssertThrowsError(try Trashed.apply(dir.path + "/none.wav"))
+        let trash = try FileManager.default.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: dir, create: false)
+        for isReachable in [true, false] {
+            let trashed = try Trashed(path)
+            XCTAssertEqual(trashed.path, path)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [])
+            // never over another file that took its name meanwhile
+            try file("lámina+metal.wav", bytes: 1)
+            XCTAssertThrowsError(try trashed.restore()) { XCTAssertEqual($0 as? Retag.Failure, .taken("lámina+metal.wav")) }
+            try FileManager.default.removeItem(atPath: path)
+            // what the app sees when macOS does not let it into the Trash, or when it has been emptied
+            if !isReachable {
+                for name in try FileManager.default.contentsOfDirectory(atPath: trash.path) where name.precomposedStringWithCanonicalMapping.hasPrefix("lámina+metal") {
+                    try FileManager.default.removeItem(at: trash.appendingPathComponent(name))
+                }
+            }
+            try trashed.restore()
+            let after = Scanner.stamp(URL(fileURLWithPath: path))!
+            XCTAssertEqual([after.modified, after.created, Double(after.size)], [before.modified, before.created, 9], "reachable: \(isReachable)")
+            XCTAssertEqual(after.ownTags, ["dry"])
+            XCTAssertTrue(FileManager.default.fileExists(atPath: path + ".asd"))
+        }
+        XCTAssertThrowsError(try Trashed(dir.path + "/none.wav"))
     }
     #endif
 

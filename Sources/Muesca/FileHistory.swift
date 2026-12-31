@@ -64,7 +64,7 @@ final class FileHistory: @unchecked Sendable {
             outcome.isAboutTrash = true
             var done: [Trashed] = []
             for path in paths {
-                do { done.append(try Trashed.apply(self.current(path))) } catch {
+                do { done.append(try Trashed(self.current(path))) } catch {
                     outcome.failed += 1
                     outcome.problem = outcome.problem ?? error.localizedDescription
                 }
@@ -73,6 +73,9 @@ final class FileHistory: @unchecked Sendable {
             if !done.isEmpty { self.remember(.trash(done)) }
         }
     }
+
+    /// Lets go of what was kept aside to undo. For when the app quits.
+    func close() { queue.sync { history = [] } }
 
     private func remember(_ step: Step) { history = history.suffix(99) + [step] }
 

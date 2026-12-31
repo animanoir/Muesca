@@ -564,6 +564,9 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
         files.undo { [weak self] in $0.isAboutTrash ? self?.restored($0) : self?.tagged($0, message: "Tags undone") }
     }
 
+    /// Called when the app quits. (`NSWindowController.close` is about the window, which is going away too.)
+    override func close() { files.close(); super.close() }
+
     // MARK: Deleting
 
     private func delete(_ paths: [String]) {
@@ -613,7 +616,7 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
                 self.library.forget(outcome.trashed)
                 self.list.remove(gone)
             }
-            self.report(outcome, "\(self.count(outcome.trashed)) in the Trash. ⌘Z brings \(gone.count == 1 ? "it" : "them") back", failure: "could not be deleted")
+            self.report(outcome, "Deleted \(self.count(outcome.trashed)). ⌘Z brings \(gone.count == 1 ? "it" : "them") back", failure: "could not be deleted")
         }
     }
 
@@ -625,7 +628,7 @@ final class MainWindowController: NSWindowController, NSSearchFieldDelegate, NSM
             arriving = outcome.restored
             library.take(outcome.restored.map { URL(fileURLWithPath: $0) })
         }
-        report(outcome, "\(count(outcome.restored)) back in its place", failure: "could not be brought back")
+        report(outcome, "Brought back \(count(outcome.restored))", failure: "could not be brought back")
     }
 
     private func base(_ path: String) -> String { SoundName(fileName: (path as NSString).lastPathComponent).base }

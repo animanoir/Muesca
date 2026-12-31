@@ -15,27 +15,6 @@ jobs:
         run: swift test
       - name: Build the app
         run: ./build-app.sh
-      - name: Probe
-        run: |
-          mkdir -p "$RUNNER_TEMP/Probe.app/Contents/MacOS"; touch ~/victim.txt
-          cat > "$RUNNER_TEMP/probe.swift" <<'SWIFT'
-          import Foundation
-          var out = ""
-          do { out += "list: \(try FileManager.default.contentsOfDirectory(atPath: NSHomeDirectory() + "/.Trash"))\n" } catch { out += "list: \(error)\n" }
-          do { out += "other: \(rename(NSHomeDirectory() + "/.Trash/planted.txt", NSHomeDirectory() + "/planted-back.txt")) errno \(errno)\n" }
-          let from = NSHomeDirectory() + "/victim.txt"
-          var place: NSURL?
-          do { try FileManager.default.trashItem(at: URL(fileURLWithPath: from), resultingItemURL: &place) } catch { out += "trash: \(error)\n" }
-          out += "own, after trashing: \(rename(place?.path ?? "", from)) errno \(errno) at \(place?.path ?? "")\n"
-          try! out.write(toFile: "/tmp/probe.txt", atomically: true, encoding: .utf8)
-          SWIFT
-          swiftc "$RUNNER_TEMP/probe.swift" -o "$RUNNER_TEMP/Probe.app/Contents/MacOS/Probe"
-          touch ~/.Trash/planted.txt || true
-          defaults write "$RUNNER_TEMP/Probe.app/Contents/Info" CFBundleIdentifier xyz.animanoir.probe
-          defaults write "$RUNNER_TEMP/Probe.app/Contents/Info" CFBundleExecutable Probe
-          codesign -fs - "$RUNNER_TEMP/Probe.app"
-          open "$RUNNER_TEMP/Probe.app"; sleep 5; screencapture -x /tmp/probe.png; cat /tmp/probe.txt || true
-          csrutil status; sw_vers
       - name: Use it
         run: |
           mkdir shots
@@ -116,10 +95,14 @@ jobs:
           find_ "lamina"; key 'key code 51 using command down'; sleep 1; screencapture -x shots/d4-used.png; key 'key code 53'; sleep 0.5
           test -f "$field/lamina_golpe+hits+metal.wav"
           # All of them
-          key 'keystroke "f" using command down'; key 'keystroke "a" using command down'; key 'key code 51'; sleep 0.4; key 'key code 125'; sleep 0.4
+          key 'keystroke "f" using command down'; key 'keystroke "a" using command down'; key 'keystroke "a"'; sleep 0.4; key 'key code 125'; sleep 0.4
           key 'key code 51 using command down'; sleep 1.5; screencapture -x shots/d5-next.png
+          key 'keystroke "f" using command down'; key 'keystroke "a" using command down'; key 'key code 51'; sleep 0.4; key 'key code 125' 
           key 'keystroke "a" using command down'; sleep 0.3; key 'key code 51 using command down'; sleep 1; screencapture -x shots/d6-many.png
-          key 'click button 1 of sheet 1 of window 1 of process "Muesca"'; sleep 1.5; screencapture -x shots/d7-empty.png; files "all deleted" >> shots/delete-files.txt
+          key 'click (first button of sheet 1 of window 1 of process "Muesca" whose name starts with "Delete")'; sleep 1.5; screencapture -x shots/d7-empty.png; files "all deleted" >> shots/delete-files.txt
+          test ! -e "$field/lamina_golpe+hits+metal.wav"
+          # Emptied by hand, which is also what the app sees when macOS does not let it into the Trash
+          rm -rf ~/.Trash/*
           key 'keystroke "z" using command down'; sleep 1; key 'keystroke "z" using command down'; sleep 1; screencapture -x shots/d8-all-back.png; files "all back" >> shots/delete-files.txt
           test -f "$field/lamina_golpe+hits+metal.wav"; test -f "$field/refri_zumbido+drones.wav.asd"
           # A sound that a Live Set uses keeps its name, until told otherwise
