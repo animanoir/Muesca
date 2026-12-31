@@ -15,29 +15,56 @@ jobs:
         run: swift test
       - name: Build the app
         run: ./build-app.sh
-      - name: Open it with a folder of sounds
+      - name: Use it
         run: |
+          mkdir shots
+          swiftc -O .github/mouse.swift -o "$RUNNER_TEMP/mouse"
+          key() { osascript -e "tell application \"System Events\" to $1"; }
+          usage() { ps -o %cpu,rss -p "$(pgrep -x Muesca)" | tail -1 | sed "s/^/$1: /" | tee -a shots/process.txt; }
           python3 .github/make-sounds.py "$RUNNER_TEMP/Field recordings"
+          python3 .github/make-library.py "$RUNNER_TEMP/Samples" 20000
+          log stream --level info --style compact --predicate 'subsystem == "xyz.animanoir.muesca"' > shots/log.txt &
+
           # Leaves a strip of desktop on the right, to drop a sound on it
-          defaults write xyz.animanoir.muesca "NSWindow Frame Main" "0 100 820 560 0 0 1024 743 "
+          defaults write xyz.animanoir.muesca "NSWindow Frame Main" "0 70 880 670 0 0 1024 743 "
           open -a "$PWD/build/Muesca.app" "$RUNNER_TEMP/Field recordings"
           sleep 6
-          mkdir shots
           screencapture -x shots/1-list.png
-          pgrep -x Muesca
-          swift .github/drag.swift 460 370 950 400 || true
-          sleep 3
-          ls -la ~/Desktop | tee shots/dropped.txt
-          screencapture -x shots/2-dropped.png
-          osascript -e 'tell application "System Events" to keystroke "f" using command down' -e 'delay 0.3' \
-                    -e 'tell application "System Events" to key code 125' -e 'delay 0.3' \
-                    -e 'tell application "System Events" to key code 125' || true
+          "$RUNNER_TEMP/mouse" 450 314 950 400
+          sleep 2
+          ls ~/Desktop | tee shots/dropped.txt
+
+          # Search, go down to the results, and play every sound, the broken and the four channel ones included
+          key 'keystroke "f" using command down'
+          for i in 1 2 3 4 5 6 7 8 9; do key 'key code 125'; sleep 0.8; done
+          screencapture -x shots/2-playing.png
+          "$RUNNER_TEMP/mouse" 96 655; sleep 0.5; screencapture -x shots/3-stopped.png
+          "$RUNNER_TEMP/mouse" 40 655; sleep 0.6; "$RUNNER_TEMP/mouse" 40 655; sleep 0.3; screencapture -x shots/4-paused.png
+
+          # A large library, played while its waveforms are being read
+          open -a "$PWD/build/Muesca.app" "$RUNNER_TEMP/Samples"
+          sleep 4
+          usage "reading"
+          key 'keystroke "f" using command down'; key 'keystroke "sample"'
+          key 'key code 125'
+          for i in $(seq 12); do sleep 0.7; key 'key code 125'; done
+          screencapture -x shots/5-reading.png
+          key 'repeat 60 times
+            key code 125
+          end repeat'
           sleep 1
-          screencapture -x shots/3-open.png
-          ps -o %cpu,rss,command -p "$(pgrep -x Muesca)" | tee shots/process.txt
-          sleep 20
-          screencapture -x shots/4-ended.png
-          ps -o %cpu,rss,command -p "$(pgrep -x Muesca)" | tee -a shots/process.txt
+          screencapture -x shots/6-held-arrow.png
+          key 'key code 53'
+          for i in $(seq 40); do sleep 3; [ "$(ps -o %cpu= -p "$(pgrep -x Muesca)" | cut -d. -f1)" -lt 2 ] && break; done
+          sleep 6
+          usage "at rest"
+          screencapture -x shots/7-done.png
+
+          # The second launch reads nothing again
+          key 'keystroke "q" using command down'; sleep 2
+          open -a "$PWD/build/Muesca.app"; sleep 5
+          screencapture -x shots/8-again.png
+          usage "second launch"
       - name: Crash reports
         if: failure()
         run: mkdir -p shots; cp ~/Library/Logs/DiagnosticReports/*Muesca* shots/ || true

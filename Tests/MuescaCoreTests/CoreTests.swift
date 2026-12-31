@@ -31,12 +31,16 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(SoundName(fileName: "+field.wav").base, "+field")
         XCTAssertEqual(SoundName(fileName: "a++b.wav").tags, [])
         XCTAssertEqual(SoundName(fileName: "take 1.2.aif").base, "take 1.2")
+        // leftovers of a name, seen in real sample packs
+        XCTAssertEqual(SoundName(fileName: "snare+2.wav"), SoundName(base: "snare+2", tags: [], ext: "wav"))
+        XCTAssertEqual(SoundName(fileName: "kick+-+a.wav").tags, [])
+        XCTAssertEqual(SoundName(fileName: "kick+808.wav").tags, ["808"])
         for name in ["x+a+b.wav", "C+E chord.wav", "sin_ext", "a++b.wav"] { XCTAssertEqual(SoundName(fileName: name).fileName, name) }
     }
 
     func testTagInput() {
         XCTAssertEqual(SoundName.tags(fromInput: "Metálico, muy seco,, metálico , 60 Hz"), ["metalico", "muy-seco", "60-hz"])
-        XCTAssertEqual(SoundName.tags(fromInput: " , +"), [])
+        XCTAssertEqual(SoundName.tags(fromInput: " , +, 2, -"), [])
         let tags = SoundName.tags(fromInput: "Ñandú, a/b")
         XCTAssertEqual(SoundName(fileName: SoundName(base: "x", tags: tags, ext: "wav").fileName).tags, tags)
     }
@@ -78,10 +82,38 @@ final class CoreTests: XCTestCase {
         try file("take.wav", age: 0)
         let found = Scanner.scan(dir.path)!
         let now = Scanner.changes(known: [:], root: dir.path, found: found)
-        XCTAssertTrue(now.isEmpty && now.unsettled)
+        XCTAssertTrue(now.isEmpty)
+        XCTAssertEqual(now.unsettled, [dir.path])
         let later = Scanner.changes(known: [:], root: dir.path, found: found, now: Date().timeIntervalSince1970 + 5)
         XCTAssertEqual(later.changed.count, 1)
-        XCTAssertFalse(later.unsettled)
+        XCTAssertTrue(later.unsettled.isEmpty)
+    }
+
+    func testUpdateOfOneDirectory() throws {
+        let a = try file("kits/a.wav"), b = try file("kits/deep/b.wav"), c = try file("field/c.wav")
+        let before = known(Scanner.scan(dir.path)!.files)
+        let root = dir.path, kits = dir.path + "/kits"
+        let d = try file("kits/d.wav"); try file("field/e.wav")
+        let new = Scanner.update(known: before, directory: kits, root: root)!
+        XCTAssertEqual(new.changed.map(\.path), [d], "only looks where it was told to")
+        XCTAssertEqual(new.removed, [])
+
+        try FileManager.default.removeItem(atPath: kits)
+        XCTAssertEqual(Set(Scanner.update(known: before, directory: kits, root: root)!.removed), [a, b])
+        XCTAssertFalse(Scanner.update(known: before, directory: kits, root: root)!.removed.contains(c))
+        // hidden directories stay out even when the change comes from inside them
+        try file(".cache/x/hidden.wav")
+        XCTAssertTrue(Scanner.update(known: before, directory: root + "/.cache/x", root: root)!.isEmpty)
+        XCTAssertTrue(Scanner.update(known: before, directory: "/elsewhere", root: root)!.isEmpty)
+        XCTAssertNil(Scanner.update(known: before, directory: root + "/no/kits", root: root + "/no"))
+    }
+
+    func testPlace() {
+        let folders = ["/m/sonidos/kits", "/m/sonidos", "/m/rec"]
+        XCTAssertEqual(Folders.place(of: "/m/sonidos/kits/808/kick.wav", in: folders), "sonidos / kits / 808")
+        XCTAssertEqual(Folders.place(of: "/m/rec/a.wav", in: folders), "rec")
+        XCTAssertEqual(Folders.place(of: "/m/ñandú/día/a.wav", in: ["/m/ñandú"]), "ñandú / día")
+        XCTAssertEqual(Folders.place(of: "/x/y/a.wav", in: folders), "/x/y")
     }
 
     func testUnreadableAndForeignSoundsAreKept() {
@@ -96,7 +128,7 @@ final class CoreTests: XCTestCase {
 
     func testQuery() {
         let all = ["/m/Max/Lámina+metal+loud.wav", "/m/Max/tubo+metal.wav", "/m/Field/lluvia.wav"].enumerated().map { Sound(path: $1, size: 1, modified: Double($0)) }
-        func names(_ source: Source, _ text: String, _ order: Order = .name) -> [String] { Query(source: source, text: text).run(all, order: order).map(\.name.base) }
+        func names(_ source: Source, _ text: String, _ order: Order = .name) -> [String] { Query(source: source, text: text).filter(Snapshot(all, folders: [], order: order).sounds).map { SoundName(fileName: ($0 as NSString).lastPathComponent).base } }
         XCTAssertEqual(names(.all, "metal -loud"), ["tubo"])
         XCTAssertEqual(names(.all, "LAMINA"), ["Lámina"])
         XCTAssertEqual(names(.all, "field"), ["lluvia"])
@@ -104,6 +136,16 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(names(.tag("metal"), ""), ["Lámina", "tubo"])
         XCTAssertEqual(names(.folder("/m/Max"), "", .newest), ["tubo", "Lámina"])
         XCTAssertEqual(names(.all, "-"), ["Lámina", "lluvia", "tubo"])
+    }
+
+    func testSnapshot() {
+        let all = ["/m/a+x+y.wav", "/m/b+x.wav", "/m/in/c.wav"].enumerated().map { Sound(path: $1, size: 1, modified: Double($0)) }
+        let snapshot = Snapshot(all, folders: ["/m", "/m/in", "/empty"], order: .newest)
+        XCTAssertEqual(snapshot.sounds.map(\.name.base), ["c", "b", "a"])
+        XCTAssertEqual(snapshot.folders, ["/m": 3, "/m/in": 1, "/empty": 0])
+        XCTAssertEqual(snapshot.tags.map(\.name), ["x", "y"])
+        XCTAssertEqual(snapshot.tags.map(\.count), [2, 1])
+        XCTAssertEqual(snapshot.untagged, 1)
     }
 
     // MARK: Store
@@ -166,11 +208,27 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual([0.42, 16.2, 59.96, 104, 3725].map(formatDuration), ["0.42 s", "16.2 s", "60.0 s", "1:44", "1:02:05"])
     }
 
-    func testTwentyThousandSounds() {
-        let all = (0..<20_000).map { Sound(path: "/m/f\($0 % 40)/sound_\($0)+metal+t\($0 % 9).wav", size: 1, modified: Double($0)) }
-        let start = Date()
-        let hits = Query(source: .tag("t3"), text: "sound -f7").run(all, order: .name)
-        print("filter + sort of 20,000:", Int(Date().timeIntervalSince(start) * 1000), "ms,", hits.count, "hits")
-        XCTAssertFalse(hits.isEmpty)
+    func testProgressText() {
+        XCTAssertEqual(formatProgress(0.1, of: 0.9), "0.10 / 0.90 s")
+        XCTAssertEqual(formatProgress(3.21, of: 16.2), "3.2 / 16.2 s")
+        XCTAssertEqual(formatProgress(62, of: 225.9), "1:02 / 3:45")
+        XCTAssertEqual(formatProgress(62, of: 3725), "1:02 / 1:02:05")
+    }
+
+    func testFiftyThousandSounds() throws {
+        func time<T>(_ what: String, _ work: () throws -> T) rethrows -> T {
+            let start = Date(); let result = try work()
+            print("50,000 sounds, \(what): \(Int(Date().timeIntervalSince(start) * 1000)) ms")
+            return result
+        }
+        let info = AudioInfo(duration: 1, sampleRate: 48000, channels: 2, peaks: [UInt8](repeating: 9, count: 1024))
+        let all = (0..<50_000).map { Sound(path: "/Users/oscar/Music/sonidos/pack \($0 % 400)/Kicks/BD Kick \($0)+metal+t\($0 % 9).wav", size: 1, modified: Double($0 % 7000), info: info) }
+        let store = try Store(url: dir.appendingPathComponent("big.sqlite"))
+        try time("save") { try store.save(all) }
+        XCTAssertEqual(try time("load") { try store.sounds() }.count, all.count)
+        for order in Order.allCases { _ = time("snapshot by \(order)") { Snapshot(all, folders: ["/Users/oscar/Music/sonidos", "/x"], order: order) } }
+        let snapshot = Snapshot(all, folders: [], order: .newest)
+        XCTAssertFalse(time("filter by text") { Query(text: "kick metal -400").filter(snapshot.sounds) }.isEmpty)
+        XCTAssertEqual(time("filter by folder") { Query(source: .folder("/Users/oscar/Music/sonidos")).filter(snapshot.sounds) }.count, all.count)
     }
 }

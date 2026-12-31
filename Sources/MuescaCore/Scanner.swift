@@ -16,13 +16,15 @@ public struct ScanResult: Sendable {
     public var files: [FileStamp] = []
     /// Directories we could not list. Their sounds are kept: "no permission" is not "deleted".
     public var unreadable: [String] = []
+    public init(files: [FileStamp] = [], unreadable: [String] = []) { self.files = files; self.unreadable = unreadable }
 }
 
 public struct Changes: Equatable, Sendable {
     public var changed: [FileStamp] = []
     public var removed: [String] = []
-    /// Some file is still being written (a running recording). Scan again shortly.
-    public var unsettled = false
+    /// Directories where some file is still being written (a running recording). Scan them again shortly.
+    public var unsettled: Set<String> = []
+    public init() {}
     public var isEmpty: Bool { changed.isEmpty && removed.isEmpty }
 }
 
@@ -67,6 +69,27 @@ public enum Scanner {
 
     private final class Failures { var paths: [String] = [] }
 
+    /// What changed in one directory of the folder `root`, so a new recording does not cost a scan of everything.
+    /// Returns nil when `root` itself is unreachable.
+    public static func update(known: [String: Sound], directory: String, root: String) -> Changes? {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: root, isDirectory: &isDirectory), isDirectory.boolValue else { return nil }
+        // A scan of `root` skips hidden directories and packages, so a scan that starts inside one must not add its files.
+        var parent = directory
+        while parent != root {
+            guard Folders.contains(root, parent) else { return Changes() }
+            if (parent as NSString).lastPathComponent.hasPrefix(".") { return Changes() }
+            #if os(macOS)
+            if (try? URL(fileURLWithPath: parent).resourceValues(forKeys: [.isPackageKey]))?.isPackage == true { return Changes() }
+            #endif
+            parent = (parent as NSString).deletingLastPathComponent
+        }
+        if let found = scan(directory) { return changes(known: known, root: directory, found: found) }
+        if directory == root { return nil }
+        // Gone is not the same as not allowed to look.
+        return FileManager.default.fileExists(atPath: directory) ? Changes() : changes(known: known, root: directory, found: ScanResult())
+    }
+
     /// Compares a scan of `root` with what the library knows. Pure, so every case is testable.
     public static func changes(known: [String: Sound], root: String, found: ScanResult, now: Double = Date().timeIntervalSince1970) -> Changes {
         var out = Changes()
@@ -75,7 +98,7 @@ public enum Scanner {
             present.insert(file.path)
             if let old = known[file.path], old.size == file.size, old.modified == file.modified { continue }
             // abs: a clock that runs ahead (network drives) must not hide a file for good
-            if abs(now - file.modified) < 2 { out.unsettled = true; continue }
+            if abs(now - file.modified) < 2 { out.unsettled.insert((file.path as NSString).deletingLastPathComponent); continue }
             out.changed.append(file)
         }
         for path in known.keys where Folders.contains(root, path) && !present.contains(path) {
@@ -99,5 +122,14 @@ public enum Folders {
         let a = folder.utf8, b = path.utf8
         guard b.count > a.count, b.starts(with: a) else { return false }
         return folder == "/" || b[b.index(b.startIndex, offsetBy: a.count)] == UInt8(ascii: "/")
+    }
+
+    /// Where a sound lives, seen from the library: "sonidos / kits / 808".
+    public static func place(of path: String, in folders: [String]) -> String {
+        let directory = (path as NSString).deletingLastPathComponent
+        // The shortest one that holds it, to show the whole way down.
+        guard let root = folders.filter({ contains($0, path) }).min(by: { $0.utf8.count < $1.utf8.count }) else { return directory }
+        let inside = directory.utf8.count > root.utf8.count ? directory.dropFirst(root.count).split(separator: "/").map(String.init) : []
+        return ([(root as NSString).lastPathComponent] + inside).joined(separator: " / ")
     }
 }

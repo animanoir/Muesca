@@ -5,43 +5,60 @@ import MuescaCore
 @MainActor
 final class Library {
     private(set) var folders: [String]
-    private(set) var sounds: [String: Sound]
+    private(set) var sounds: [String: Sound] = [:]
     /// Folders that cannot be reached now (unplugged drive, no permission). Their sounds stay listed.
     private(set) var offline: Set<String> = []
+    private(set) var isLoaded = false
 
     /// Sounds or folders appeared, changed or went away.
     var onChange: () -> Void = {}
     /// The audio of these paths was just read: only their drawing changed.
     var onInfo: (Set<String>) -> Void = { _ in }
 
-    var reading: Int { queued.count }
+    /// Sounds whose waveform is still to be read.
+    var reading: Int { waiting.count + active.count }
+    /// While true no new file is read, so that opening a sound to play it has the disk and the decoders for itself.
+    var isYielding = false { didSet { if !isYielding { readNext() } } }
 
     private let store: Store
     private let storeQueue = DispatchQueue(label: "muesca.store", qos: .utility)
     private let scanQueue = DispatchQueue(label: "muesca.scan", qos: .userInitiated)
-    private let readers = OperationQueue()
+    private let readQueue = DispatchQueue(label: "muesca.read", qos: .utility, attributes: .concurrent)
+    private let readers = max(2, min(8, ProcessInfo.processInfo.activeProcessorCount / 2))
     private var watcher: FolderWatcher?
     private var scanning: Set<String> = []
     private var scanAgain: Set<String> = []
-    private var queued: Set<String> = []
+
+    private var waiting: Set<String> = []
+    private var active: Set<String> = []
+    /// Both are taken from the end. A path can be in the two lists: `waiting` says whether it still counts.
+    private var backlog: [String] = []
+    private var urgent: [String] = []
     private var finished: Set<String> = []
 
     init(store: Store) throws {
         self.store = store
         folders = try store.folders()
-        sounds = Dictionary(try store.sounds().map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
-        readers.qualityOfService = .utility
-        readers.maxConcurrentOperationCount = max(2, ProcessInfo.processInfo.activeProcessorCount / 2)
     }
 
     func start() {
-        watcher = FolderWatcher { [weak self] paths in self?.filesChanged(near: paths) }
+        watcher = FolderWatcher { [weak self] paths in self?.filesChanged(at: paths) }
         watcher?.watch(folders)
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
             NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(drivesChanged), name: name, object: nil)
         }
-        folders.forEach(refresh)
-        onChange()
+        let store = store
+        storeQueue.async(qos: .userInitiated) {
+            var saved: [Sound] = []
+            do { saved = try store.sounds() } catch { NSLog("Muesca library: \(error)") } // the scan finds them again
+            let sounds = Dictionary(saved.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+            DispatchQueue.main.async {
+                self.sounds = sounds
+                self.isLoaded = true
+                self.onChange()
+                self.folders.forEach(self.refresh)
+            }
+        }
     }
 
     // MARK: Folders
@@ -62,11 +79,13 @@ final class Library {
 
     /// Forgets the folder. Never touches the files.
     func remove(_ folder: String) {
+        guard isLoaded else { return }
         folders.removeAll { $0 == folder }
         offline.remove(folder)
         // A sound can still belong to another folder that contains this one.
         let gone = sounds.keys.filter { path in !folders.contains { Folders.contains($0, path) } }
         gone.forEach { sounds[$0] = nil }
+        waiting.subtract(gone)
         write { try $0.remove(gone) }
         foldersChanged()
     }
@@ -85,78 +104,105 @@ final class Library {
         folders.forEach(refresh)
     }
 
-    private func filesChanged(near paths: [String]) {
-        for folder in folders where paths.contains(where: { $0 == folder || $0 == folder + "/" || Folders.contains(folder, $0) || Folders.contains($0, folder) }) {
-            refresh(folder)
+    /// Only the directories that changed are scanned again, not the whole library.
+    private func filesChanged(at paths: [String]) {
+        let changed = Set(paths.map { $0.count > 1 && $0.hasSuffix("/") ? String($0.dropLast()) : $0 })
+        for folder in folders {
+            if changed.contains(where: { $0 == folder || Folders.contains($0, folder) }) { refresh(folder); continue }
+            let inside = changed.filter { Folders.contains(folder, $0) }
+            if inside.count > 40 { refresh(folder); continue }
+            for directory in inside where !inside.contains(where: { Folders.contains($0, directory) }) { scan(directory, in: folder) }
         }
     }
 
-    func refresh(_ folder: String) {
-        guard scanning.insert(folder).inserted else { scanAgain.insert(folder); return }
+    func refresh(_ folder: String) { scan(folder, in: folder) }
+
+    private func scan(_ directory: String, in folder: String) {
+        guard isLoaded else { return } // everything is scanned after loading
+        guard scanning.insert(directory).inserted else { scanAgain.insert(directory); return }
         let known = sounds
         scanQueue.async {
-            let changes = Scanner.scan(folder).map { Scanner.changes(known: known, root: folder, found: $0) }
-            DispatchQueue.main.async { self.apply(changes, to: folder) }
+            let changes = Scanner.update(known: known, directory: directory, root: folder)
+            DispatchQueue.main.async { self.apply(changes, to: directory, in: folder) }
         }
     }
 
-    private func apply(_ changes: Changes?, to folder: String) {
-        scanning.remove(folder)
+    private func apply(_ changes: Changes?, to directory: String, in folder: String) {
+        scanning.remove(directory)
         guard folders.contains(folder) else { return }
         if let changes {
             let returned = offline.remove(folder) != nil
             let fresh = changes.changed.map(Sound.init)
             for sound in fresh { sounds[sound.path] = sound }
             for path in changes.removed { sounds[path] = nil }
+            waiting.subtract(changes.removed)
             if !changes.isEmpty {
                 write { try $0.save(fresh); try $0.remove(changes.removed) }
             }
-            read(sounds.values.filter { $0.info == nil && Folders.contains(folder, $0.path) })
-            if changes.unsettled {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { self.refresh(folder) }
+            // A full scan also picks up what an earlier session left unread.
+            read(directory == folder ? sounds.values.filter { $0.info == nil && Folders.contains(folder, $0.path) } : fresh)
+            for place in changes.unsettled {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { self.scan(place, in: folder) }
             }
             if returned || !changes.isEmpty { onChange() }
         } else if offline.insert(folder).inserted {
             onChange()
         }
-        if scanAgain.remove(folder) != nil { refresh(folder) }
+        if scanAgain.remove(directory) != nil { scan(directory, in: folder) }
     }
 
     // MARK: Reading audio
 
+    /// What is on screen goes before everything else, in this order.
+    func readFirst(_ paths: [String]) {
+        urgent = paths.reversed().filter(waiting.contains)
+        readNext()
+    }
+
     private func read(_ list: [Sound]) {
-        for sound in list where queued.insert(sound.path).inserted {
-            readers.addOperation {
+        let new = list.filter { !active.contains($0.path) && waiting.insert($0.path).inserted }
+        backlog += new.sorted { $0.modified < $1.modified }.map(\.path) // newest first, like the list
+        readNext()
+    }
+
+    private func readNext() {
+        while !isYielding {
+            // Two places are kept for what is on screen, in case the rest are busy with hour long takes.
+            let isUrgent = !urgent.isEmpty
+            guard active.count < readers + (isUrgent ? 2 : 0), let path = urgent.popLast() ?? backlog.popLast() else { return }
+            guard waiting.remove(path) != nil, let sound = sounds[path] else { continue }
+            active.insert(path)
+            readQueue.async(qos: isUrgent ? .userInitiated : .utility) {
                 let info = autoreleasepool { AudioProbe.read(sound.url) }
                 // A drive pulled out half way is not a broken file: leave it for the next scan.
-                let reachable = info.isReadable || FileManager.default.isReadableFile(atPath: sound.path)
+                let reachable = info.isReadable || FileManager.default.isReadableFile(atPath: path)
                 DispatchQueue.main.async { self.finish(sound, reachable ? info : nil) }
             }
         }
     }
 
     private func finish(_ sound: Sound, _ info: AudioInfo?) {
-        queued.remove(sound.path)
-        if let info, var current = sounds[sound.path] {
+        active.remove(sound.path)
+        if let info, let current = sounds[sound.path] {
             if current.size == sound.size, current.modified == sound.modified {
-                current.info = info
-                sounds[sound.path] = current
+                sounds[sound.path]?.info = info
+                if finished.isEmpty {
+                    // One screen update and one transaction for everything that ends within this window.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self.flush() }
+                }
                 finished.insert(sound.path)
             } else {
                 read([current]) // it changed while we were reading it
             }
         }
-        if finished.count == 1 || queued.isEmpty {
-            // One screen update and one transaction for everything that ends within this window.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.flush() }
-        }
+        readNext()
     }
 
     private func flush() {
         let paths = finished
         finished = []
         let done = paths.compactMap { sounds[$0] }
-        if !done.isEmpty { write { try $0.save(done) } }
+        write { try $0.save(done) }
         onInfo(paths)
     }
 

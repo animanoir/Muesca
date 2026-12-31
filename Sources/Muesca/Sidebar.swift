@@ -16,7 +16,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     private var rows: [Row] = []
     private var picked = Source.all
     private var isUpdating = false
-    private let table = NSTableView()
+    let table = StripTable()
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -40,6 +40,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         scroll.documentView = table
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
+        scroll.verticalScroller = BareScroller()
         scroll.scrollerStyle = .overlay
         scroll.autohidesScrollers = true
         scroll.translatesAutoresizingMaskIntoConstraints = false

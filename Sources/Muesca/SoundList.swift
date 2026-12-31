@@ -3,11 +3,21 @@ import MuescaCore
 
 final class StripTable: NSTableView {
     var onSpace: () -> Void = {}
+    var onReturn: () -> Void = {}
+    var onEscape: () -> Void = {}
     var onCopy: () -> Void = {}
 
     override func keyDown(with event: NSEvent) {
-        if event.charactersIgnoringModifiers == " " { onSpace() } else { super.keyDown(with: event) }
+        switch event.keyCode {
+        case 49: onSpace()
+        case 36, 76: onReturn()
+        case 53: onEscape()
+        default: super.keyDown(with: event)
+        }
     }
+
+    /// With the window floating over Live, one click plays and one drag carries the sound.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     @objc func copy(_ sender: Any?) { onCopy() }
 }
@@ -17,13 +27,16 @@ final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var sound: (String) -> Sound? = { _ in nil }
     /// The user moved to this one sound, or to none or several.
     var onOpen: (String?) -> Void = { _ in }
-    var onSpace: () -> Void = {} { didSet { table.onSpace = onSpace } }
     var onSeek: (Double) -> Void = { _ in }
-    var onHelpAdd: () -> Void = {}
+    /// These sounds are on screen and their waveform has not been read, most wanted first.
+    var onNeed: ([String]) -> Void = { _ in }
 
     private(set) var paths: [String] = []
-    private(set) var openPath: String?
-    private let table = StripTable()
+    var openPath: String? { openRow.map { paths[$0] } }
+    /// Kept as a number: looking a path up among tens of thousands on every frame is not free.
+    private var openRow: Int?
+    let table = StripTable()
+    private var willAsk = false
     private let ruler = RulerView()
     private var isUpdating = false
     private var selectedByThisClick = false
@@ -54,6 +67,7 @@ final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         scroll.documentView = table
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
+        scroll.verticalScroller = BareScroller()
         scroll.scrollerStyle = .overlay
         scroll.autohidesScrollers = true
         for view in [ruler, scroll] as [NSView] {
@@ -66,6 +80,8 @@ final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
             scroll.topAnchor.constraint(equalTo: ruler.bottomAnchor), scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12), scroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
         ])
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(askForWaves), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -79,25 +95,46 @@ final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     /// Replaces the rows and keeps the selection, without playing anything.
     func show(_ new: [String]) {
-        guard new != paths else { return redrawVisible() }
-        let keep = Set(selectedPaths)
+        guard new != paths else { redrawVisible(); return askForWaves() }
+        let selected = selectedPaths
+        var rows = IndexSet()
+        if selected.count == 1 {
+            if let row = new.firstIndex(of: selected[0]) { rows.insert(row) }
+        } else if !selected.isEmpty {
+            let keep = Set(selected)
+            for row in new.indices where keep.contains(new[row]) { rows.insert(row) }
+        }
         isUpdating = true
         paths = new
-        let rows = IndexSet(new.indices.filter { keep.contains(new[$0]) })
-        openPath = rows.count == 1 ? new[rows.first!] : nil
+        openRow = rows.count == 1 ? rows.first : nil
         table.reloadData()
         table.selectRowIndexes(rows, byExtendingSelection: false)
         isUpdating = false
+        askForWaves()
     }
 
     func redraw(_ changed: Set<String>) {
         eachVisible { row, view in if changed.contains(paths[row]) { configure(view, row) } }
     }
 
-    /// nil hides the playhead.
-    func showProgress(_ fraction: Double?) {
-        guard let openPath, let row = paths.firstIndex(of: openPath) else { return }
-        (table.view(atColumn: 0, row: row, makeIfNecessary: false) as? StripView)?.showProgress(fraction)
+    /// Moves the playhead of the open strip, if that is the sound playing. nil hides it.
+    func showProgress(_ fraction: Double?, of path: String?) {
+        guard let openRow else { return }
+        (table.view(atColumn: 0, row: openRow, makeIfNecessary: false) as? StripView)?.showProgress(paths[openRow] == path ? fraction : nil)
+    }
+
+    /// Asks once for a burst of scrolling.
+    @objc private func askForWaves() {
+        guard !willAsk else { return }
+        willAsk = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            self.willAsk = false
+            let range = self.table.rows(in: self.table.visibleRect)
+            var rows = Array(range.location..<(range.location + range.length)).filter(self.paths.indices.contains)
+            if let open = self.openRow { rows.removeAll { $0 == open }; rows.insert(open, at: 0) }
+            let missing = rows.map { self.paths[$0] }.filter { self.sound($0).map { $0.info == nil } ?? false }
+            if !missing.isEmpty { self.onNeed(missing) }
+        }
     }
 
     private func redrawVisible() { eachVisible { row, view in configure(view, row) } }
@@ -111,7 +148,7 @@ final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     private func configure(_ view: StripView, _ row: Int) {
         let path = paths[row]
-        view.show(sound(path), path == openPath ? .open : table.isRowSelected(row) ? .marked : .plain)
+        view.show(sound(path), row == openRow ? .open : table.isRowSelected(row) ? .marked : .plain)
     }
 
     private func copySelection() {
@@ -122,7 +159,7 @@ final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     @objc private func clicked() {
         defer { selectedByThisClick = false }
         let row = table.clickedRow
-        guard !selectedByThisClick, paths.indices.contains(row), paths[row] == openPath, let event = NSApp.currentEvent,
+        guard !selectedByThisClick, row >= 0, row == openRow, let event = NSApp.currentEvent,
               let view = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? StripView,
               let fraction = view.fraction(at: view.convert(event.locationInWindow, from: nil)) else { return }
         onSeek(fraction)
@@ -132,7 +169,7 @@ final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     func numberOfRows(in tableView: NSTableView) -> Int { paths.count }
 
-    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { paths[row] == openPath ? 160 : 50 }
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { row == openRow ? 160 : 50 }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let id = NSUserInterfaceItemIdentifier("StripView")
@@ -149,18 +186,19 @@ final class SoundListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !isUpdating else { return }
         selectedByThisClick = NSApp.currentEvent?.type == .leftMouseDown
-        let old = openPath
-        openPath = table.numberOfSelectedRows == 1 ? paths[table.selectedRow] : nil
-        if old != openPath {
-            let resized = IndexSet([old, openPath].compactMap { $0 }.compactMap(paths.firstIndex(of:)))
+        let old = openRow
+        openRow = table.numberOfSelectedRows == 1 ? table.selectedRow : nil
+        if old != openRow {
+            let resized = IndexSet([old, openRow].compactMap { $0 })
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0
                 table.noteHeightOfRows(withIndexesChanged: resized)
             }
         }
         redrawVisible()
-        if openPath != nil { table.scrollRowToVisible(table.selectedRow) }
-        if old != openPath { onOpen(openPath) }
+        if let openRow { table.scrollRowToVisible(openRow) }
+        if old != openRow { onOpen(openPath) }
+        askForWaves()
     }
 }
 
@@ -219,13 +257,12 @@ final class StripView: NSTableCellView {
         if look == .marked { Theme.marked.setFill(); bounds.fill() }
         Theme.draw(sound.name.base, in: NSRect(x: 6, y: 0, width: StripView.nameWidth - 16, height: bounds.height), font: Theme.font(14, .medium), color: Theme.ink)
         Theme.draw(sound.name.tags.joined(separator: ", "), in: NSRect(x: bounds.width - StripView.tagWidth + 12, y: 0, width: StripView.tagWidth - 16, height: bounds.height), font: Theme.font(14), color: Theme.ink)
-        guard let info = sound.info else { return }
-        guard info.isReadable else {
-            return Theme.draw("Can't read this file", in: NSRect(x: StripView.nameWidth, y: 0, width: 240, height: bounds.height), font: Theme.font(14), color: Theme.dim)
+        guard let info = sound.info, info.isReadable else {
+            return Theme.draw(sound.info == nil ? "Reading…" : "Can't read this file", in: NSRect(x: StripView.nameWidth, y: 0, width: 240, height: bounds.height), font: Theme.font(14), color: Theme.dim)
         }
         Theme.strip.setFill()
         strip.fill()
-        drawWave(info.peaks, in: strip)
+        Theme.drawWave(info.peaks, in: strip, color: Theme.ink)
     }
 
     private func drawOpen(_ sound: Sound) {
@@ -246,22 +283,8 @@ final class StripView: NSTableCellView {
         Theme.draw(facts.joined(separator: " · "), in: NSRect(x: 24 + width, y: 8, width: bounds.width - width - 36, height: 28), font: Theme.font(14), color: Theme.dim)
         NSColor.white.setFill()
         openWave.fill()
-        drawWave(sound.info?.peaks ?? [], in: openWave)
-    }
-
-    /// One bar per point, each the loudest of the peaks it covers.
-    private func drawWave(_ peaks: [UInt8], in rect: NSRect) {
-        guard !peaks.isEmpty, let context = NSGraphicsContext.current?.cgContext else { return }
-        let bars = max(1, Int(rect.width)), half = rect.height / 2 - 2
-        var rects: [CGRect] = []
-        rects.reserveCapacity(bars)
-        for i in 0..<bars {
-            let from = i * peaks.count / bars, to = max(from + 1, (i + 1) * peaks.count / bars)
-            let reach = max(0.5, CGFloat(peaks[from..<to].max() ?? 0) / 255 * half)
-            rects.append(CGRect(x: rect.minX + CGFloat(i), y: rect.midY - reach, width: 1, height: reach * 2))
-        }
-        context.setFillColor(Theme.ink.cgColor)
-        context.fill(rects)
+        guard let info = sound.info else { return Theme.draw("Reading…", in: openWave, font: Theme.font(14), color: Theme.dim, align: .center) }
+        Theme.drawWave(info.peaks, in: openWave, color: Theme.ink)
     }
 
     /// While dragging, show the strip that is being carried instead of nothing.

@@ -57,3 +57,14 @@ public func formatDuration(_ seconds: Double) -> String {
     if whole < 3600 { return String(format: "%d:%02d", whole / 60, whole % 60) }
     return String(format: "%d:%02d:%02d", whole / 3600, whole / 60 % 60, whole % 60)
 }
+
+/// "3.2 / 16.2 s" for samples, "1:02 / 3:45" for longer sounds.
+public func formatProgress(_ elapsed: Double, of total: Double) -> String {
+    if total < 10 { return String(format: "%.2f / %.2f s", elapsed, total) }
+    if total < 60 { return String(format: "%.1f / %.1f s", elapsed, total) }
+    func clock(_ seconds: Double) -> String {
+        let whole = Int(seconds)
+        return whole < 3600 ? String(format: "%d:%02d", whole / 60, whole % 60) : String(format: "%d:%02d:%02d", whole / 3600, whole / 60 % 60, whole % 60)
+    }
+    return clock(elapsed) + " / " + clock(total)
+}

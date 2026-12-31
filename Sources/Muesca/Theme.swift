@@ -49,12 +49,31 @@ enum Theme {
         line.draw(with: NSRect(x: rect.minX, y: rect.midY - height / 2, width: rect.width, height: height), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
 
+    /// One bar per point, each the loudest of the peaks it covers.
+    static func drawWave(_ peaks: [UInt8], in rect: NSRect, color: NSColor) {
+        guard !peaks.isEmpty, let context = NSGraphicsContext.current?.cgContext else { return }
+        let bars = max(1, Int(rect.width)), half = rect.height / 2 - 2
+        var rects: [CGRect] = []
+        rects.reserveCapacity(bars)
+        for i in 0..<bars {
+            let from = i * peaks.count / bars, to = max(from + 1, (i + 1) * peaks.count / bars)
+            let reach = max(0.5, CGFloat(peaks[from..<to].max() ?? 0) / 255 * half)
+            rects.append(CGRect(x: rect.minX + CGFloat(i), y: rect.midY - reach, width: 1, height: reach * 2))
+        }
+        context.setFillColor(color.cgColor)
+        context.fill(rects)
+    }
+
     private static func color(_ hex: Int, _ alpha: CGFloat = 1) -> NSColor {
         NSColor(srgbRed: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: alpha)
     }
 }
 
 final class SlabButton: NSButton {
+    /// An SF Symbol to draw instead of the title, which is still what VoiceOver reads.
+    var symbol: String? { didSet { if symbol != oldValue { needsDisplay = true } } }
+    var isPrimary = false
+
     convenience init(_ title: String, target: AnyObject?, action: Selector) {
         self.init(frame: .zero)
         self.title = title
@@ -66,19 +85,29 @@ final class SlabButton: NSButton {
     }
 
     override var isFlipped: Bool { true }
+    /// With the window floating over Live, the first click already counts.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override var intrinsicContentSize: NSSize {
         NSSize(width: ceil((title as NSString).size(withAttributes: [.font: Theme.font(14)]).width) + 28, height: 30)
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let on = state == .on || isHighlighted
+        let on = isPrimary != (state == .on || isHighlighted)
         let shape = Theme.slab(bounds.insetBy(dx: 0.5, dy: 0.5), radius: 10)
         (on ? Theme.ink : Theme.field).setFill()
         shape.fill()
         (on ? Theme.ink : Theme.line).setStroke()
         shape.stroke()
-        Theme.draw(title, in: bounds.insetBy(dx: 6, dy: 0), font: Theme.font(14), color: on ? Theme.onInk : Theme.ink, align: .center)
+        let color = (on ? Theme.onInk : Theme.ink).withAlphaComponent(isEnabled ? 1 : 0.4)
+        guard let symbol else {
+            return Theme.draw(title, in: bounds.insetBy(dx: 6, dy: 0), font: Theme.font(14), color: color, align: .center)
+        }
+        let style = NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold).applying(.init(paletteColors: [color]))
+        guard let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(style) else { return }
+        let size = image.size
+        image.draw(in: NSRect(x: (bounds.midX - size.width / 2).rounded(), y: (bounds.midY - size.height / 2).rounded(), width: size.width, height: size.height),
+                   from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
 }
 
@@ -89,4 +118,10 @@ final class FillView: NSView {
     required init?(coder: NSCoder) { fatalError("not used") }
     /// Never fill `dirtyRect` itself: since macOS 14 views do not clip, and it can reach far outside `bounds`.
     override func draw(_ dirtyRect: NSRect) { fill.setFill(); bounds.fill() }
+}
+
+/// Only the knob: with a mouse, macOS would otherwise paint a white channel over the background.
+final class BareScroller: NSScroller {
+    override class var isCompatibleWithOverlayScrollers: Bool { true }
+    override func draw(_ dirtyRect: NSRect) { drawKnob() }
 }

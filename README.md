@@ -17,16 +17,21 @@ open /Applications/Muesca.app
 |---|---|
 | Add folders | **Add folder**, ⌘O, or drop them on the window or the Dock icon |
 | Remove or rescan a folder | Right-click it. Removing a folder never deletes files |
-| Listen | ↑ ↓ to move through sounds, space to stop or replay, click the waveform to jump |
+| Listen | ↑ ↓ to move through sounds, click the waveform to jump |
+| Play, pause, stop | The buttons in the bar at the bottom. Space plays or pauses, return starts over, esc stops |
+| Volume | The slider at the bottom, or ⌘↑ and ⌘↓ |
+| See where a sound lives | The bar at the bottom shows its name, tags and folder. Click the folder to open it in Finder |
 | Search | ⌘F. `metal -loud` finds "metal" without "loud" |
 | Take a sound to Live or Max | Drag its row. ⌘C copies the file |
 | Keep the window above Live | **Float over Live**, ⌘T |
 
 Sounds stay where they are: nothing is moved or copied. New recordings show up on their own once they finish writing.
 
+A waveform appears once Muesca has read the file. That happens one time per file, in the background, starting with whatever is on screen. You can listen and drag before it finishes, and quit halfway: it picks up where it left off.
+
 ## Tags live in the file name
 
-`balero_seco+mechanical+dry.wav` is the sound `balero_seco` with two tags. The separator is `+` because commas and spaces split file names inside Max messages.
+`balero_seco+mechanical+dry.wav` is the sound `balero_seco` with two tags. The separator is `+` because commas and spaces split file names inside Max messages. A tag is written in lowercase letters, digits and `-`; a lone number needs three digits, so `kick+808.wav` has a tag and `snare+2.wav` does not.
 
 The file name is the source of truth. `~/Library/Application Support/Muesca/library.sqlite` is only a cache, except for the list of folders.
 

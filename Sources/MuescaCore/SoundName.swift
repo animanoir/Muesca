@@ -34,8 +34,18 @@ public struct SoundName: Equatable, Sendable {
         return ext.isEmpty ? stem : stem + "." + ext
     }
 
+    /// Lowercase letters, digits and "-". Without letters it needs three digits: "808" is a tag, the "2" of "snare+2" is not.
     static func isTag(_ text: String) -> Bool {
-        !text.isEmpty && text.utf8.allSatisfy { ($0 >= 97 && $0 <= 122) || ($0 >= 48 && $0 <= 57) || $0 == 45 }
+        var letters = 0, digits = 0
+        for byte in text.utf8 {
+            switch byte {
+            case UInt8(ascii: "a")...UInt8(ascii: "z"): letters += 1
+            case UInt8(ascii: "0")...UInt8(ascii: "9"): digits += 1
+            case UInt8(ascii: "-"): break
+            default: return false
+            }
+        }
+        return letters > 0 || digits >= 3
     }
 
     /// "Metálico, muy seco,, metálico" becomes ["metalico", "muy-seco"].
@@ -45,7 +55,7 @@ public struct SoundName: Equatable, Sendable {
             let plain = piece.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).lowercased()
             let words = plain.split { !($0.isASCII && ($0.isLetter || $0.isNumber)) }
             let tag = words.joined(separator: "-")
-            return tag.isEmpty || !seen.insert(tag).inserted ? nil : tag
+            return isTag(tag) && seen.insert(tag).inserted ? tag : nil
         }
     }
 }

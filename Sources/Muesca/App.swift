@@ -76,7 +76,10 @@ enum MainMenu {
         }
         add(to: bar, "View", orders + [.separator(), item("Float over Other Apps", #selector(MainWindowController.toggleFloat(_:)), "t")])
         add(to: bar, "Playback", [
-            item("Play or Stop", #selector(MainWindowController.togglePlay(_:)), "p"),
+            item("Play or Pause", #selector(MainWindowController.togglePlay(_:)), "p"),
+            item("Stop", #selector(MainWindowController.stopPlaying(_:)), "."), .separator(),
+            item("Volume Up", #selector(MainWindowController.volumeUp(_:)), "\u{F700}"),
+            item("Volume Down", #selector(MainWindowController.volumeDown(_:)), "\u{F701}"), .separator(),
             item("Play on Select", #selector(MainWindowController.togglePlayOnSelect(_:))),
         ])
         return bar

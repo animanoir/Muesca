@@ -19,3 +19,8 @@ for name, (seconds, f) in SOUNDS.items():
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(RATE)
         w.writeframes(b"".join(struct.pack("<h", int(32000 * max(-1, min(1, f(i / RATE, random.uniform(-1, 1)))))) for i in range(int(seconds * RATE))))
 open(os.path.join(out, "roto.wav"), "wb").write(b"not audio")
+
+# Four channels, as some field recorders write them
+with wave.open(os.path.join(out, "ambisonic+field.wav"), "wb") as w:
+    w.setnchannels(4); w.setsampwidth(2); w.setframerate(RATE)
+    w.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(i / 40))) * 4 for i in range(RATE)))
