@@ -1,0 +1,95 @@
+import Foundation
+
+public struct FileStamp: Equatable, Sendable {
+    public let path: String
+    public let size: Int64
+    public let modified: Double
+
+    public init(path: String, size: Int64, modified: Double) {
+        self.path = path
+        self.size = size
+        self.modified = modified
+    }
+}
+
+public struct ScanResult: Sendable {
+    public var files: [FileStamp] = []
+    /// Directories we could not list. Their sounds are kept: "no permission" is not "deleted".
+    public var unreadable: [String] = []
+}
+
+public struct Changes: Equatable, Sendable {
+    public var changed: [FileStamp] = []
+    public var removed: [String] = []
+    /// Some file is still being written (a running recording). Scan again shortly.
+    public var unsettled = false
+    public var isEmpty: Bool { changed.isEmpty && removed.isEmpty }
+}
+
+public enum Scanner {
+    /// What Core Audio decodes without extra libraries.
+    public static let extensions: Set<String> = ["wav", "wave", "aif", "aiff", "aifc", "caf", "flac", "mp3", "m4a", "aac", "w64", "rf64", "au", "snd"]
+
+    /// Returns nil when the folder itself is unreachable, for example an unplugged drive.
+    public static func scan(_ root: String) -> ScanResult? {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: root, isDirectory: &isDirectory), isDirectory.boolValue else { return nil }
+
+        var keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+        #if os(macOS)
+        keys.insert(.ubiquitousItemDownloadingStatusKey)
+        #endif
+        var result = ScanResult()
+        let failures = Failures()
+        guard let walker = FileManager.default.enumerator(
+            at: URL(fileURLWithPath: root, isDirectory: true),
+            includingPropertiesForKeys: Array(keys),
+            options: [.skipsHiddenFiles, .skipsPackageDescendants],
+            errorHandler: { url, _ in failures.paths.append(url.path); return true }
+        ) else { return nil }
+
+        for case let url as URL in walker where extensions.contains(url.pathExtension.lowercased()) {
+            guard let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true else { continue }
+            #if os(macOS)
+            // Opening a file that lives only in iCloud would download it, and so would indexing a whole folder of them.
+            if values.ubiquitousItemDownloadingStatus == .notDownloaded { continue }
+            #endif
+            result.files.append(FileStamp(
+                path: url.path,
+                size: Int64(values.fileSize ?? 0),
+                modified: values.contentModificationDate?.timeIntervalSince1970 ?? 0
+            ))
+        }
+        result.unreadable = failures.paths
+        if failures.paths.contains(where: { $0 == root }) { return nil }
+        return result
+    }
+
+    private final class Failures { var paths: [String] = [] }
+
+    /// Compares a scan of `root` with what the library knows. Pure, so every case is testable.
+    public static func changes(known: [String: Sound], root: String, found: ScanResult, now: Double = Date().timeIntervalSince1970) -> Changes {
+        var out = Changes()
+        var present = Set<String>(minimumCapacity: found.files.count)
+        for file in found.files {
+            present.insert(file.path)
+            if let old = known[file.path], old.size == file.size, old.modified == file.modified { continue }
+            // abs: a clock that runs ahead (network drives) must not hide a file for good
+            if abs(now - file.modified) < 2 { out.unsettled = true; continue }
+            out.changed.append(file)
+        }
+        for path in known.keys where Folders.contains(root, path) && !present.contains(path) {
+            if found.unreadable.contains(where: { Folders.contains($0, path) }) { continue }
+            out.removed.append(path)
+        }
+        return out
+    }
+}
+
+public enum Folders {
+    public static func contains(_ folder: String, _ path: String) -> Bool {
+        let a = folder.utf8, b = path.utf8
+        guard b.count > a.count, b.starts(with: a) else { return false }
+        return folder == "/" || b[b.index(b.startIndex, offsetBy: a.count)] == UInt8(ascii: "/")
+    }
+}
