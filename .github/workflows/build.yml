@@ -81,6 +81,8 @@ jobs:
           for i in $(seq 40); do sleep 3; [ "$(ps -o %cpu= -p "$(pgrep -x Muesca)" | cut -d. -f1)" -lt 2 ] && break; done
           sleep 6
           usage "at rest"
+          vmmap -summary "$(pgrep -x Muesca)" > shots/memory-at-rest.txt || true
+          heap -s "$(pgrep -x Muesca)" | head -60 > shots/heap-at-rest.txt || true
           screencapture -x shots/7-done.png
 
           # The second launch reads nothing again
@@ -88,6 +90,9 @@ jobs:
           open -a "$PWD/build/Muesca.app"; sleep 5
           screencapture -x shots/8-again.png
           usage "second launch"
+          sample Muesca 2 -file shots/sample-second-launch.txt > /dev/null || true
+          sleep 5; usage "later"
+          vmmap -summary "$(pgrep -x Muesca)" > shots/memory-second-launch.txt || true
       - name: Crash reports
         if: failure()
         run: mkdir -p shots; cp ~/Library/Logs/DiagnosticReports/*Muesca* shots/ || true

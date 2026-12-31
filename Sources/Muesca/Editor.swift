@@ -89,7 +89,7 @@ final class EditorView: NSView {
             addSubview(view)
         }
         choiceLeft = choice.leadingAnchor.constraint(equalTo: wave.leadingAnchor)
-        choiceLeft.priority = .defaultHigh
+        choiceLeft.priority = .init(400) // under 500, or the buttons would push the window wider instead of stopping at the edge
         NSLayoutConstraint.activate([
             top.topAnchor.constraint(equalTo: topAnchor, constant: 12), top.heightAnchor.constraint(equalToConstant: 30),
             wave.topAnchor.constraint(equalTo: top.bottomAnchor, constant: 8), wave.heightAnchor.constraint(equalToConstant: 128),
